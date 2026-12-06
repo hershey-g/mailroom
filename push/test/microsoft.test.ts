@@ -4,7 +4,7 @@ import { getAccount, openSecret } from "../src/accounts";
 import { codeHash } from "../src/devices";
 import { deriveKeys, sha256Hex, signBlob } from "../src/crypto";
 import { forgetMsAccessToken, hasMailScope } from "../src/microsoft";
-import { processGraphNotifications, processLifecycle, renewMicrosoft } from "../src/graph";
+import { MAX_SUBSCRIPTIONS_PER_POST, processGraphNotifications, processLifecycle, renewMicrosoft } from "../src/graph";
 import { runScheduled, CRON_MICROSOFT, daily } from "../src/cron";
 import { resetApnsTokenCache } from "../src/apns";
 import { ctx, makeEnv } from "./helpers";
@@ -382,6 +382,26 @@ describe("Graph notifications", () => {
     expect(s.calls).toHaveLength(0);
     expect(s.pushes).toHaveLength(0);
     expect(await processGraphNotifications(env, [note("AAMkForged01", "nope")])).toMatchObject({ rejected: 1, alerted: 0 });
+  });
+
+  it("looks up at most a few subscriptions per POST, so made-up ids can't flood the database", async () => {
+    const env = await makeEnv();
+    await device(env);
+    await connectedAccount(env);
+    const s = fakeMicrosoft({ messages: [focused("AAMkFlood001")], unread: 1 });
+    const prepare = env.DB.prepare.bind(env.DB);
+    let lookups = 0;
+    env.DB.prepare = ((sql: string) => {
+      if (sql.includes("WHERE ms_subscription_id = ?")) lookups++;
+      return prepare(sql);
+    }) as typeof env.DB.prepare;
+    const junk = Array.from({ length: 1000 }, (_, i) => note("AAMkFlood001", "guess", `made-up-${i}`));
+    expect(await processGraphNotifications(env, junk)).toMatchObject({ rejected: 1000, alerted: 0 });
+    expect(lookups).toBe(MAX_SUBSCRIPTIONS_PER_POST);
+    lookups = 0;
+    expect(await processLifecycle(env, junk.map((n) => ({ ...n, lifecycleEvent: "subscriptionRemoved" })))).toHaveLength(MAX_SUBSCRIPTIONS_PER_POST);
+    expect(lookups).toBe(MAX_SUBSCRIPTIONS_PER_POST);
+    expect(s.calls).toHaveLength(0);
   });
 
   it("sends one summary for more than 3 in one batch", async () => {

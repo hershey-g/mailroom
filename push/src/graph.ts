@@ -21,6 +21,9 @@ import { claim, deliver, unseen, type NewMail } from "./notify";
 const DAY = 24 * 60 * 60 * 1000;
 /** Most messages looked at per account per notification batch. */
 const MAX_LOOK = 20;
+/** Most subscriptions (database lookups) per POST. /graph is open to anyone, so a body of 1000 made-up
+ *  subscription ids must not turn into 1000 lookups. Real batches name one subscription per account. */
+export const MAX_SUBSCRIPTIONS_PER_POST = 25;
 
 /** Graph checks both URLs with ?validationToken=... when a subscription is made. Echo it back as plain text. */
 function validation(url: URL): Response | null {
@@ -103,13 +106,18 @@ export interface GraphResult {
 
 export async function processGraphNotifications(env: Env, list: RawNotification[], now = Date.now()): Promise<GraphResult> {
   const bySub = new Map<string, RawNotification[]>();
+  let skipped = 0;
   for (const n of list) {
     if (typeof n.subscriptionId !== "string") continue;
+    if (!bySub.has(n.subscriptionId) && bySub.size >= MAX_SUBSCRIPTIONS_PER_POST) {
+      skipped++;
+      continue;
+    }
     const arr = bySub.get(n.subscriptionId) ?? [];
     arr.push(n);
     bySub.set(n.subscriptionId, arr);
   }
-  const out: GraphResult = { accounts: 0, alerted: 0, rejected: 0 };
+  const out: GraphResult = { accounts: 0, alerted: 0, rejected: skipped };
   for (const [sub, group] of bySub) {
     const acct = await accountForSubscription(env, sub);
     if (!acct) {
@@ -217,7 +225,7 @@ async function keepAlive(env: Env, acct: AccountRow, now: number, fresh: boolean
 
 export async function processLifecycle(env: Env, list: RawNotification[], now = Date.now()): Promise<string[]> {
   const done: string[] = [];
-  for (const n of list) {
+  for (const n of list.slice(0, MAX_SUBSCRIPTIONS_PER_POST)) {
     const acct = await accountForSubscription(env, n.subscriptionId);
     if (!acct || !(await clientStateMatches(acct, n.clientState))) {
       done.push("rejected");
