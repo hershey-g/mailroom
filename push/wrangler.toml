@@ -18,7 +18,8 @@ APNS_ENV = "production"
 APNS_TOPIC = "com.hersheyg.mailroom.ios"
 APNS_TEAM_ID = "3L9KVW55SQ"
 
-# Secrets (wrangler secret put <NAME>): TOKEN_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, APNS_KEY_P8, APNS_KEY_ID
+# Secrets (wrangler secret put <NAME>): TOKEN_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, APNS_KEY_P8, APNS_KEY_ID,
+# MS_CLIENT_ID, MS_CLIENT_SECRET (Outlook alerts, see SETUP-MICROSOFT-ICLOUD.md)
 
 [[d1_databases]]
 binding = "DB"
@@ -27,8 +28,11 @@ database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
 migrations_dir = "migrations"
 
 [triggers]
-# Daily: renew Gmail watches (they expire after 7 days), drop dead devices, prune old rows.
-crons = ["17 7 * * *"]
+# Must match the CRON_* constants in src/cron.ts.
+#   every minute: poll iCloud inboxes over IMAP
+#   every 6 hours: renew Outlook (Graph) subscriptions ending within 24 hours (they last about 70 hours)
+#   daily: renew Gmail watches (they expire after 7 days), drop dead devices, prune old rows
+crons = ["* * * * *", "23 */6 * * *", "17 7 * * *"]
 
 [observability]
 enabled = true

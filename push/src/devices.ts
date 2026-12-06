@@ -1,4 +1,4 @@
-import type { Env } from "./env";
+import { asProvider, type Env, type Provider } from "./env";
 import { b64url, randomBytes, sha256Hex, timingSafeEqual } from "./crypto";
 import { HttpError, isEmail, normEmail } from "./http";
 
@@ -87,6 +87,8 @@ export interface DeviceAccountInput {
   email: string;
   label: string;
   alerts: boolean;
+  /** Optional; null keeps what the server already knows. */
+  provider: Provider | null;
 }
 
 export interface RegisterBody {
@@ -102,12 +104,17 @@ export function parseAccounts(raw: unknown): DeviceAccountInput[] {
   const seen = new Set<string>();
   for (const a of raw) {
     if (!a || typeof a !== "object") throw new HttpError(400, "bad_accounts");
-    const { email, label, alerts } = a as Record<string, unknown>;
+    const { email, label, alerts, provider } = a as Record<string, unknown>;
     if (!isEmail(email)) throw new HttpError(400, "bad_email");
     const e = normEmail(email);
     if (seen.has(e)) continue;
     seen.add(e);
-    out.push({ email: e, label: typeof label === "string" ? label.slice(0, 60) : "", alerts: alerts !== false });
+    out.push({
+      email: e,
+      label: typeof label === "string" ? label.slice(0, 60) : "",
+      alerts: alerts !== false,
+      provider: provider === "google" || provider === "microsoft" || provider === "icloud" ? provider : null,
+    });
   }
   return out;
 }
@@ -116,6 +123,7 @@ export interface AccountStatus {
   email: string;
   connected: boolean;
   status: "ok" | "reconnect" | "not_connected";
+  provider: Provider;
 }
 
 /** Saves the APNs token and the device's account list (labels, order, alerts on/off). Accounts not listed are unlinked. */
@@ -154,9 +162,10 @@ export async function register(env: Env, deviceId: string, body: RegisterBody, n
   accounts.forEach((a, i) => {
     stmts.push(
       env.DB.prepare(
-        `INSERT INTO device_accounts (device_id, email, label, alerts, position) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(device_id, email) DO UPDATE SET label = excluded.label, alerts = excluded.alerts, position = excluded.position`,
-      ).bind(deviceId, a.email, a.label, a.alerts ? 1 : 0, i),
+        `INSERT INTO device_accounts (device_id, email, label, alerts, position, provider) VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(device_id, email) DO UPDATE SET label = excluded.label, alerts = excluded.alerts, position = excluded.position,
+           provider = COALESCE(excluded.provider, device_accounts.provider)`,
+      ).bind(deviceId, a.email, a.label, a.alerts ? 1 : 0, i, a.provider),
     );
   });
   await env.DB.batch(stmts);
@@ -165,19 +174,21 @@ export async function register(env: Env, deviceId: string, body: RegisterBody, n
 
 export async function statuses(env: Env, deviceId: string): Promise<AccountStatus[]> {
   const rows = await env.DB.prepare(
-    `SELECT da.email AS email, a.status AS status FROM device_accounts da
+    `SELECT da.email AS email, a.status AS status, COALESCE(a.provider, da.provider) AS provider FROM device_accounts da
      LEFT JOIN accounts a ON a.email = da.email WHERE da.device_id = ? ORDER BY da.position`,
   )
     .bind(deviceId)
-    .all<{ email: string; status: string | null }>();
+    .all<{ email: string; status: string | null; provider: string | null }>();
   return (rows.results ?? []).map((r) => ({
     email: r.email,
     connected: r.status === "ok",
     status: r.status === "ok" ? "ok" : r.status === "reconnect" ? "reconnect" : "not_connected",
+    provider: asProvider(r.provider),
   }));
 }
 
-/** Primary unread across the device's connected accounts that have alerts on. */
+/** Unread across the device's connected accounts that have alerts on: Gmail Primary threads, Outlook Focused
+ *  inbox messages, iCloud UNSEEN in INBOX. */
 export async function badgeFor(env: Env, deviceId: string): Promise<number> {
   const row = await env.DB.prepare(
     `SELECT COALESCE(SUM(a.unread), 0) AS n FROM device_accounts da JOIN accounts a ON a.email = da.email

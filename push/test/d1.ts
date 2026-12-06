@@ -1,6 +1,6 @@
 // A small D1 stand-in on node:sqlite, enough for these tests (prepare/bind/first/all/run/batch).
 import { DatabaseSync } from "node:sqlite";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -44,8 +44,8 @@ export class FakeD1 {
   constructor() {
     this.db = new DatabaseSync(":memory:");
     this.db.exec("PRAGMA foreign_keys = ON");
-    const sql = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "migrations", "0001_init.sql"), "utf8");
-    this.db.exec(sql);
+    const dir = join(dirname(fileURLToPath(import.meta.url)), "..", "migrations");
+    for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) this.db.exec(readFileSync(join(dir, f), "utf8"));
   }
   prepare(sql: string): Stmt {
     return new Stmt(this.db, sql);

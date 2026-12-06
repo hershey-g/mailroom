@@ -59,17 +59,18 @@ describe("senderName", () => {
 
 describe("payloads", () => {
   it("builds the alert", () => {
-    const p = alertPayload({ email: "me@x.com", label: "Work", sender: "Jane", subject: "Hi", threadId: "t1", messageId: "m1", badge: 3 });
+    const p = alertPayload({ email: "me@x.com", label: "Work", sender: "Jane", subject: "Hi", threadId: "t1", messageId: "m1", badge: 3, provider: "google" });
     expect(p).toEqual({
       aps: { alert: { title: "Jane", subtitle: "Work", body: "Hi" }, badge: 3, sound: "default", "thread-id": "me@x.com", "mutable-content": 1 },
       account: "me@x.com",
+      provider: "google",
       threadId: "t1",
       messageId: "m1",
     });
   });
 
   it("falls back for empty subject and label, and clips long text", () => {
-    const p = alertPayload({ email: "me@x.com", label: "", sender: "J", subject: "", threadId: "t", messageId: "m", badge: 0 }) as {
+    const p = alertPayload({ email: "me@x.com", label: "", sender: "J", subject: "", threadId: "t", messageId: "m", badge: 0, provider: "google" }) as {
       aps: { alert: { subtitle: string; body: string } };
     };
     expect(p.aps.alert.subtitle).toBe("me@x.com");
@@ -79,6 +80,15 @@ describe("payloads", () => {
   });
 
   it("summarizes bursts", () => {
-    expect(summaryPayload("me@x.com", "Work", 5, 9)).toMatchObject({ aps: { alert: { title: "Work", body: "5 new emails in Primary" }, badge: 9 } });
+    expect(summaryPayload("me@x.com", "Work", 5, 9)).toMatchObject({ aps: { alert: { title: "Work", body: "5 new emails in Primary" }, badge: 9 }, provider: "google" });
+    expect(summaryPayload("me@x.com", "Work", 4, 1, "microsoft")).toMatchObject({ aps: { alert: { body: "4 new emails in Focused" } }, provider: "microsoft" });
+    expect(summaryPayload("me@x.com", "Home", 6, 1, "icloud")).toMatchObject({ aps: { alert: { body: "6 new emails in Inbox" } }, provider: "icloud" });
+  });
+
+  it("leaves out ids the provider has none of", () => {
+    const p = alertPayload({ email: "me@icloud.com", label: "Home", sender: "J", subject: "Hi", badge: 1, provider: "icloud" });
+    expect(p).not.toHaveProperty("threadId");
+    expect(p).not.toHaveProperty("messageId");
+    expect(p.provider).toBe("icloud");
   });
 });

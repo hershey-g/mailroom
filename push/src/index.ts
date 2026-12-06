@@ -1,11 +1,14 @@
 import type { Env } from "./env";
-import { HttpError, errorResponse, json, readJson } from "./http";
+import { HttpError, errorResponse, json, normEmail, readJson } from "./http";
+import { refreshBadges } from "./notify";
 import { authenticate, pair, register, removeDevice, type RegisterBody } from "./devices";
-import { connectLink, connectStart, oauthCallback } from "./connect";
+import { connectLink, connectStart, msOauthCallback, oauthCallback } from "./connect";
 import { verifyPubsubJwt, googleKey, OidcError } from "./oidc";
 import { decodePushBody, processNotification } from "./pubsub";
 import { GoogleError } from "./gmail";
-import { daily, dropOrphans } from "./cron";
+import { dropOrphans, runScheduled } from "./cron";
+import { graphLifecycle, graphNotify } from "./graph";
+import { icloudConnect } from "./icloud";
 
 const SECURITY_HEADERS: Record<string, string> = {
   "x-content-type-options": "nosniff",
@@ -28,6 +31,11 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 
   if (method === "GET" && pathname === "/connect") return connectStart(env, url);
   if (method === "GET" && pathname === "/oauth/callback") return oauthCallback(env, url, ctx);
+  if (method === "GET" && pathname === "/oauth/microsoft/callback") return msOauthCallback(env, url, ctx);
+
+  // Microsoft Graph change notifications (new Outlook mail) and subscription lifecycle events.
+  if (method === "POST" && pathname === "/graph") return graphNotify(request, env, ctx, url);
+  if (method === "POST" && pathname === "/graph/lifecycle") return graphLifecycle(request, env, ctx, url);
 
   if (method === "POST" && pathname === "/pubsub") return pubsub(request, env);
 
@@ -55,11 +63,23 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 
   if (method === "POST" && pathname === "/v1/connect") {
     const id = await authenticate(env, request);
-    const body = await readJson<{ email?: unknown; label?: unknown }>(request, 1024);
+    const body = await readJson<{ email?: unknown; label?: unknown; provider?: unknown }>(request, 1024);
     return json(await connectLink(env, id, body));
   }
 
+  if (method === "POST" && pathname === "/v1/icloud") {
+    const id = await authenticate(env, request);
+    const body = await readJson<{ email?: unknown; password?: unknown; label?: unknown }>(request, 1024);
+    await icloudConnect(env, id, body);
+    ctx.waitUntil(refreshBadgesFor(env, body.email));
+    return new Response(null, { status: 204 });
+  }
+
   throw new HttpError(404, "not_found");
+}
+
+function refreshBadgesFor(env: Env, email: unknown): Promise<void> {
+  return typeof email === "string" ? refreshBadges(env, normEmail(email)).catch(() => {}) : Promise.resolve();
 }
 
 /** Gmail -> Pub/Sub -> here. Rejects anything without a valid Google-signed token for our service account. */
@@ -108,9 +128,7 @@ export default {
       return withHeaders(errorResponse(e));
     }
   },
-  async scheduled(_event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(
-      daily(env).then((r) => console.log("daily", JSON.stringify(r))),
-    );
+  async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    ctx.waitUntil(runScheduled(env, event.cron).then((r) => console.log("cron", event.cron, JSON.stringify(r))));
   },
 } satisfies ExportedHandler<Env>;

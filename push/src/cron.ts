@@ -1,11 +1,25 @@
-import type { Env } from "./env";
-import { decryptToken, deriveKeys } from "./crypto";
-import { tokenFor, type AccountRow } from "./accounts";
+import { asProvider, type Env, type Provider } from "./env";
+import { ACCOUNT_COLUMNS, openSecret, tokenFor, type AccountRow } from "./accounts";
 import { accessToken, forgetAccessToken, stop, watch } from "./gmail";
+import { deleteSubscription, forgetMsAccessToken, msAccessToken } from "./microsoft";
+import { renewMicrosoft } from "./graph";
+import { pollIcloud } from "./icloud";
+
+/** wrangler.toml [triggers] crons. Each expression fires its own scheduled event. */
+export const CRON_ICLOUD = "* * * * *";
+export const CRON_MICROSOFT = "23 */6 * * *";
+export const CRON_DAILY = "17 7 * * *";
+
+/** Picks the job for a cron expression. Anything unknown runs the daily job. */
+export async function runScheduled(env: Env, cron: string, now = Date.now()): Promise<unknown> {
+  if (cron === CRON_ICLOUD) return { icloud: await pollIcloud(env, now) };
+  if (cron === CRON_MICROSOFT) return { microsoft: await renewMicrosoft(env, now) };
+  return { ...(await daily(env, now)), microsoft: await renewMicrosoft(env, now) };
+}
 
 const DAY = 24 * 60 * 60 * 1000;
 
-/** Daily: renew every watch (Google drops them after 7 days), stop and forget accounts no device wants,
+/** Daily: renew every Gmail watch (Google drops them after 7 days), stop and forget accounts no device wants,
  *  delete devices APNs rejected a month ago, prune old rows. */
 export async function daily(env: Env, now = Date.now()): Promise<{ renewed: number; dropped: number; failed: number }> {
   let renewed = 0;
@@ -14,10 +28,9 @@ export async function daily(env: Env, now = Date.now()): Promise<{ renewed: numb
 
   dropped = await dropOrphans(env);
 
-  const live = await env.DB.prepare(
-    `SELECT email, refresh_token, history_id, watch_expires, unread, status FROM accounts WHERE status = 'ok'`,
-  ).all<AccountRow>();
-  for (const a of live.results ?? []) {
+  const live = await env.DB.prepare(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE status = 'ok' AND provider = 'google'`).all<AccountRow>();
+  for (const row of live.results ?? []) {
+    const a = { ...row, provider: "google" as const };
     try {
       const token = await tokenFor(env, a, now);
       if (!token) continue;
@@ -42,15 +55,23 @@ export async function daily(env: Env, now = Date.now()): Promise<{ renewed: numb
   return { renewed, dropped, failed };
 }
 
-/** Stops Gmail's watch (best effort) and deletes the stored token and history for an account. */
-export async function dropAccount(env: Env, a: Pick<AccountRow, "email" | "refresh_token">): Promise<void> {
+type Droppable = Pick<AccountRow, "email" | "refresh_token" | "provider" | "ms_subscription_id">;
+
+/** Stops Gmail's watch or deletes the Graph subscription (best effort), then deletes the stored secret and
+ *  state for an account. iCloud has nothing to stop. */
+export async function dropAccount(env: Env, a: Droppable): Promise<void> {
   try {
-    const refresh = await decryptToken(await deriveKeys(env.TOKEN_KEY), a.refresh_token, a.email);
-    await stop(await accessToken(env, a.email, refresh));
+    if (a.provider === "google") {
+      await stop(await accessToken(env, a.email, await openSecret(env, a)));
+    } else if (a.provider === "microsoft" && a.ms_subscription_id) {
+      const t = await msAccessToken(env, a.email, await openSecret(env, a));
+      await deleteSubscription(t.token, a.ms_subscription_id);
+    }
   } catch {
-    /* revoked already, or Google is down; the watch lapses on its own within 7 days */
+    /* revoked already, or the service is down; a Gmail watch lapses within 7 days, a Graph subscription within 3 */
   }
   forgetAccessToken(a.email);
+  forgetMsAccessToken(a.email);
   await env.DB.batch([
     env.DB.prepare("DELETE FROM accounts WHERE email = ?").bind(a.email),
     env.DB.prepare("DELETE FROM seen WHERE email = ?").bind(a.email),
@@ -60,8 +81,8 @@ export async function dropAccount(env: Env, a: Pick<AccountRow, "email" | "refre
 /** Accounts no device lists any more. Returns how many were dropped. */
 export async function dropOrphans(env: Env): Promise<number> {
   const orphans = await env.DB.prepare(
-    `SELECT email, refresh_token FROM accounts a WHERE NOT EXISTS (SELECT 1 FROM device_accounts da WHERE da.email = a.email)`,
-  ).all<Pick<AccountRow, "email" | "refresh_token">>();
-  for (const o of orphans.results ?? []) await dropAccount(env, o);
+    `SELECT email, refresh_token, provider, ms_subscription_id FROM accounts a WHERE NOT EXISTS (SELECT 1 FROM device_accounts da WHERE da.email = a.email)`,
+  ).all<Omit<Droppable, "provider"> & { provider: string }>();
+  for (const o of orphans.results ?? []) await dropAccount(env, { ...o, provider: asProvider(o.provider) as Provider });
   return orphans.results?.length ?? 0;
 }
