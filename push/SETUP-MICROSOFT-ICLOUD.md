@@ -50,7 +50,7 @@ cd push
 npx wrangler secret put MS_CLIENT_ID          # Application (client) ID from step 1.3
 npx wrangler secret put MS_CLIENT_SECRET      # secret Value from step 1.4
 
-# Adds the provider, Outlook subscription and iCloud columns (migrations/0002_providers.sql).
+# Adds the provider, Outlook subscription and iCloud columns (migrations/0002_providers.sql, 0003_imap_user.sql).
 npx wrangler d1 migrations apply mailroom-push --remote
 
 npx wrangler deploy

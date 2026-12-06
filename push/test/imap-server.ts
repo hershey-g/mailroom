@@ -38,6 +38,8 @@ export class FakeImapServer {
   hang = false;
   /** Milliseconds to wait before greeting. */
   delayMs = 0;
+  /** When set, every LOGIN gets this tagged reply (after the tag), e.g. "NO [UNAVAILABLE] Try later". */
+  loginReply: string | null = null;
 
   add(email: string, box: Partial<FakeMailbox> = {}): FakeMailbox {
     const b: FakeMailbox = { password: "abcd-efgh-ijkl-mnop", uidvalidity: 7, uidnext: 101, messages: [], ...box };
@@ -93,6 +95,7 @@ export class FakeImapServer {
       const [, tag, cmd, rest] = m as unknown as [string, string, string, string];
       switch (cmd.toUpperCase()) {
         case "LOGIN": {
+          if (server.loginReply) return out(`${tag} ${server.loginReply}\r\n`);
           const args = /^("(?:[^"\\]|\\.)*"|\S+) ("(?:[^"\\]|\\.)*"|\S+)$/.exec(rest);
           const box = args ? server.users.get(unquote(args[1]!)) : undefined;
           if (box && args && unquote(args[2]!) === box.password) {

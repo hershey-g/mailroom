@@ -22,12 +22,39 @@ export interface IcloudDeps {
   timeoutMs?: number;
 }
 
+const APPLE_DOMAINS = new Set(["icloud.com", "me.com", "mac.com"]);
+
+/** IMAP user names to try, in order. Same as the Mac app (ICloudMail.userNames): the full address, then for an
+ *  @icloud.com, @me.com or @mac.com address the name part, which some accounts need. The one that worked last
+ *  goes first, so a working account never spends a refused LOGIN every minute. */
+export function imapUsers(email: string, last?: string | null): string[] {
+  const at = email.indexOf("@");
+  const users = [email];
+  if (at > 0 && APPLE_DOMAINS.has(email.slice(at + 1).toLowerCase())) users.push(email.slice(0, at));
+  return last && users.includes(last) ? [last, ...users.filter((u) => u !== last)] : users;
+}
+
+/** Tries each user name with the password and returns the one that worked. A refusal only counts as a login
+ *  failure (ImapLoginFailed) when every name was refused, so the first refused try never adds to the 3-strike
+ *  pause or the per-device throttle. */
+export async function signIn(c: ImapClient, users: string[], password: string): Promise<string> {
+  for (const user of users) {
+    try {
+      await c.login(user, password);
+      return user;
+    } catch (e) {
+      if (!(e instanceof ImapLoginFailed)) throw e;
+    }
+  }
+  throw new ImapLoginFailed("login refused");
+}
+
 /** Signs in, reads the inbox counters, signs out. */
-async function check(email: string, password: string, deps: IcloudDeps): Promise<MailboxStatus> {
+async function check(email: string, password: string, deps: IcloudDeps): Promise<{ st: MailboxStatus; user: string }> {
   const c = await ImapClient.open(deps.address ?? ICLOUD_IMAP, { timeoutMs: deps.timeoutMs });
   try {
-    await c.login(email, password);
-    return await c.status("INBOX");
+    const user = await signIn(c, imapUsers(email), password);
+    return { st: await c.status("INBOX"), user };
   } finally {
     await c.logout();
   }
@@ -51,8 +78,9 @@ export async function icloudConnect(
   if (!(await underLimit(env, bucket, ICLOUD_FAIL_LIMIT, now))) throw new HttpError(429, "slow_down");
 
   let st: MailboxStatus;
+  let user: string;
   try {
-    st = await check(email, password, deps);
+    ({ st, user } = await check(email, password, deps));
   } catch (e) {
     if (e instanceof ImapLoginFailed) {
       await bump(env, bucket, HOUR, now);
@@ -69,12 +97,12 @@ export async function icloudConnect(
   const label = typeof body.label === "string" ? body.label.slice(0, 60) : "";
   await env.DB.batch([
     env.DB.prepare(
-      `INSERT INTO accounts (email, provider, refresh_token, unread, status, updated_at, imap_uidnext, imap_uidvalidity, failures)
-       VALUES (?1, 'icloud', ?2, ?3, 'ok', ?4, ?5, ?6, 0)
+      `INSERT INTO accounts (email, provider, refresh_token, unread, status, updated_at, imap_uidnext, imap_uidvalidity, failures, imap_user)
+       VALUES (?1, 'icloud', ?2, ?3, 'ok', ?4, ?5, ?6, 0, ?7)
        ON CONFLICT(email) DO UPDATE SET provider = 'icloud', refresh_token = ?2, unread = ?3, status = 'ok', updated_at = ?4,
-         imap_uidnext = ?5, imap_uidvalidity = ?6, failures = 0,
+         imap_uidnext = ?5, imap_uidvalidity = ?6, failures = 0, imap_user = ?7,
          history_id = NULL, watch_expires = NULL, ms_subscription_id = NULL, ms_subscription_expires = NULL, ms_client_state_hash = NULL`,
-    ).bind(email, sealed, Math.min(st.unseen, 999), now, st.uidnext, st.uidvalidity),
+    ).bind(email, sealed, Math.min(st.unseen, 999), now, st.uidnext, st.uidvalidity, user),
     env.DB.prepare(
       `INSERT INTO device_accounts (device_id, email, label, alerts, position, provider) VALUES (?, ?, ?, 1, 99, 'icloud')
        ON CONFLICT(device_id, email) DO UPDATE SET provider = 'icloud'`,
@@ -103,8 +131,9 @@ export async function pollAccount(env: Env, acct: AccountRow, now = Date.now(), 
   try {
     const password = await openSecret(env, acct);
     client = await ImapClient.open(deps.address ?? ICLOUD_IMAP, { timeoutMs: deps.timeoutMs });
+    let user: string;
     try {
-      await client.login(acct.email, password);
+      user = await signIn(client, imapUsers(acct.email, acct.imap_user), password);
     } catch (e) {
       if (!(e instanceof ImapLoginFailed)) throw e;
       const failures = acct.failures + 1;
@@ -114,6 +143,9 @@ export async function pollAccount(env: Env, acct: AccountRow, now = Date.now(), 
         return "paused";
       }
       return "login_failed";
+    }
+    if (user !== acct.imap_user) {
+      await env.DB.prepare("UPDATE accounts SET imap_user = ? WHERE email = ?").bind(user, acct.email).run();
     }
 
     const st = await client.status("INBOX");

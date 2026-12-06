@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { pollAccount, pollIcloud, pool } from "../src/icloud";
+import { imapUsers, pollAccount, pollIcloud, pool } from "../src/icloud";
 import { getAccount, openSecret } from "../src/accounts";
 import { ImapClient, ImapError, parseItem, quote } from "../src/imap";
 import { decodeWords, parseHeaders } from "../src/mime";
@@ -197,6 +197,75 @@ describe("POST /v1/icloud", () => {
     const r = await call(env, "POST", "/v1/icloud", { email: EMAIL, password: PASSWORD }, auth);
     expect(r.status).toBe(502);
     expect(await r.json()).toEqual({ error: "icloud_unreachable" });
+  });
+});
+
+describe("iCloud LOGIN user name", () => {
+  const logins = () => imap.lines.filter((l) => / LOGIN /i.test(l)).map((l) => l.split(" ")[2]);
+
+  it("tries the full address, then the name part for Apple domains only, last good one first", () => {
+    expect(imapUsers("me@icloud.com")).toEqual(["me@icloud.com", "me"]);
+    expect(imapUsers("me@Me.com")).toEqual(["me@Me.com", "me"]);
+    expect(imapUsers("me@mac.com", "me")).toEqual(["me", "me@mac.com"]);
+    expect(imapUsers("me@example.com")).toEqual(["me@example.com"]);
+    expect(imapUsers("me@example.com", "me")).toEqual(["me@example.com"]);
+  });
+
+  it("connects with the name part when the full address is refused, without counting the first try", async () => {
+    const env = await makeEnv();
+    imap.add("me", { uidnext: 40 });
+    apns();
+    const { auth } = await paired(env);
+    // More than the per-device limit of refused tries: none of them count, since the name part worked each time.
+    for (let i = 0; i < 6; i++) {
+      expect((await call(env, "POST", "/v1/icloud", { email: EMAIL, password: PASSWORD }, auth)).status).toBe(204);
+    }
+    expect(logins().slice(0, 2)).toEqual(['"me@icloud.com"', '"me"']);
+    expect(await acct(env)).toMatchObject({ status: "ok", failures: 0, imap_user: "me", imap_uidnext: 40 });
+    expect(await env.DB.prepare("SELECT count FROM throttle WHERE bucket LIKE 'icloud-fail:%'").first()).toBeNull();
+
+    // Polls go straight to the name that worked: one LOGIN each, no refused try every minute.
+    imap.lines.length = 0;
+    imap.deliver("me", { from: "A <a@x.com>", subject: "hi" });
+    expect(await pollAccount(env, await acct(env))).toBe("alerted");
+    expect(await pollAccount(env, await acct(env))).toBe("unchanged");
+    expect(logins()).toEqual(['"me"', '"me"']);
+    expect((await acct(env)).failures).toBe(0);
+  });
+
+  it("counts one failure per poll when every name is refused", async () => {
+    const env = await makeEnv();
+    const box = imap.add(EMAIL);
+    apns();
+    await connected(env);
+    box.password = "revoked";
+    imap.lines.length = 0;
+    expect(await pollAccount(env, await acct(env))).toBe("login_failed");
+    expect(logins()).toEqual(['"me@icloud.com"', '"me"']);
+    expect((await acct(env)).failures).toBe(1);
+  });
+
+  it("never tries the name part of a custom-domain address", async () => {
+    const env = await makeEnv();
+    imap.add("me");
+    apns();
+    const { auth } = await paired(env);
+    const r = await call(env, "POST", "/v1/icloud", { email: "me@example.com", password: PASSWORD }, auth);
+    expect(r.status).toBe(400);
+    expect(logins()).toEqual(['"me@example.com"']);
+  });
+
+  it("a busy server (NO [UNAVAILABLE]) is not a refused password", async () => {
+    const env = await makeEnv();
+    imap.add(EMAIL);
+    apns();
+    const { auth } = await connected(env);
+    imap.loginReply = "NO [UNAVAILABLE] Try again later";
+    expect(await pollAccount(env, await acct(env))).toBe("error");
+    expect((await acct(env)).failures).toBe(0);
+    const r = await call(env, "POST", "/v1/icloud", { email: EMAIL, password: PASSWORD }, auth);
+    expect(r.status).toBe(502);
+    expect(await env.DB.prepare("SELECT count FROM throttle WHERE bucket LIKE 'icloud-fail:%'").first()).toBeNull();
   });
 });
 

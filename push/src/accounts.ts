@@ -18,10 +18,11 @@ export interface AccountRow {
   imap_uidnext: number | null;
   imap_uidvalidity: number | null;
   failures: number;
+  imap_user: string | null;
 }
 
 export const ACCOUNT_COLUMNS =
-  "email, provider, refresh_token, history_id, watch_expires, unread, status, ms_subscription_id, ms_subscription_expires, ms_client_state_hash, imap_uidnext, imap_uidvalidity, failures";
+  "email, provider, refresh_token, history_id, watch_expires, unread, status, ms_subscription_id, ms_subscription_expires, ms_client_state_hash, imap_uidnext, imap_uidvalidity, failures, imap_user";
 
 export async function getAccount(env: Env, email: string): Promise<AccountRow | null> {
   const row = await env.DB.prepare(`SELECT ${ACCOUNT_COLUMNS} FROM accounts WHERE email = ?`).bind(email).first<AccountRow>();
@@ -56,7 +57,7 @@ export async function saveConnectedAccount(
      VALUES (?1, 'google', ?2, ?3, ?4, ?5, 'ok', ?6)
      ON CONFLICT(email) DO UPDATE SET provider = 'google', refresh_token = ?2, history_id = ?3, watch_expires = ?4, unread = ?5, status = 'ok',
        updated_at = ?6, ms_subscription_id = NULL, ms_subscription_expires = NULL, ms_client_state_hash = NULL,
-       imap_uidnext = NULL, imap_uidvalidity = NULL, failures = 0`,
+       imap_uidnext = NULL, imap_uidvalidity = NULL, failures = 0, imap_user = NULL`,
   )
     .bind(email, sealed, historyId, watchExpires, unread, now)
     .run();

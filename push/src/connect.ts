@@ -162,7 +162,7 @@ export async function msOauthCallback(env: Env, url: URL, ctx: ExecutionContext,
        VALUES (?1, 'microsoft', ?2, ?3, 'ok', ?4, ?5, ?6, ?7)
        ON CONFLICT(email) DO UPDATE SET provider = 'microsoft', refresh_token = ?2, unread = ?3, status = 'ok', updated_at = ?4,
          ms_subscription_id = ?5, ms_subscription_expires = ?6, ms_client_state_hash = ?7,
-         history_id = NULL, watch_expires = NULL, imap_uidnext = NULL, imap_uidvalidity = NULL, failures = 0`,
+         history_id = NULL, watch_expires = NULL, imap_uidnext = NULL, imap_uidvalidity = NULL, failures = 0, imap_user = NULL`,
     )
       .bind(state.e, sealed, unread, now, sub.id, Number.isFinite(expires) ? expires : null, clientStateHash)
       .run();

@@ -32,6 +32,9 @@ interface Reply {
   literals: Uint8Array[];
 }
 
+/** RFC 5530 response codes on a refused LOGIN that mean "not now", not "wrong password". */
+const LOGIN_TRANSIENT = /^\[(UNAVAILABLE|SERVERBUG|LIMIT|INUSE|CONTACTADMIN)\b/i;
+
 const CRLF = new Uint8Array([13, 10]);
 const MAX_LINE = 64 * 1024;
 const MAX_LITERAL = 256 * 1024;
@@ -155,16 +158,17 @@ export class ImapClient {
     }
   }
 
-  /** Sends one command and collects untagged replies until the tagged one. */
-  private async command(cmd: string): Promise<{ ok: boolean; status: string; untagged: Reply[] }> {
+  /** Sends one command and collects untagged replies until the tagged one. `text` is the tagged line after the status. */
+  private async command(cmd: string): Promise<{ ok: boolean; status: string; text: string; untagged: Reply[] }> {
     const tag = `a${++this.tagN}`;
     await this.send(`${tag} ${cmd}`);
     const untagged: Reply[] = [];
     for (;;) {
       const r = await this.readReply();
       if (r.text.startsWith(`${tag} `)) {
-        const status = r.text.slice(tag.length + 1).split(" ")[0]!.toUpperCase();
-        return { ok: status === "OK", status, untagged };
+        const rest = r.text.slice(tag.length + 1);
+        const status = rest.split(" ")[0]!.toUpperCase();
+        return { ok: status === "OK", status, text: rest.slice(status.length).trim(), untagged };
       }
       if (r.text.startsWith("* ")) {
         if (/^\* BYE/i.test(r.text) && !/^LOGOUT/i.test(cmd)) throw new ImapError("server said bye");
@@ -178,8 +182,11 @@ export class ImapClient {
 
   async login(user: string, password: string): Promise<void> {
     const r = await this.command(`LOGIN ${quote(user)} ${quote(password)}`);
+    if (r.ok) return;
+    // A busy or broken server also answers NO; that says nothing about the password (same list as the Mac app).
+    if (LOGIN_TRANSIENT.test(r.text)) throw new ImapError("login unavailable");
     if (r.status === "NO" || r.status === "BAD") throw new ImapLoginFailed("login refused");
-    if (!r.ok) throw new ImapError("login reply");
+    throw new ImapError("login reply");
   }
 
   async status(mailbox = "INBOX"): Promise<MailboxStatus> {
