@@ -122,8 +122,10 @@ struct Account: Codable, Identifiable, Hashable {
         label = try c.decode(String.self, forKey: .label)
         email = try c.decode(String.self, forKey: .email)
         storeID = try c.decode(UUID.self, forKey: .storeID)
-        alerts = try c.decodeIfPresent(AlertMode.self, forKey: .alerts) ?? .primary
+        // A provider this build doesn't know (added by a newer build) throws, so AccountStore keeps that entry
+        // aside instead of losing the whole list. An unknown alert mode just falls back to the default.
         provider = try c.decodeIfPresent(Provider.self, forKey: .provider) ?? .google
+        alerts = (try? c.decodeIfPresent(AlertMode.self, forKey: .alerts)) ?? .primary
     }
 
     func url(for service: Service) -> URL {
@@ -182,6 +184,8 @@ final class AccountStore: ObservableObject {
 
     let defaults: UserDefaults
     @Published private(set) var accounts: [Account] = []
+    /// Saved entries this build can't read (a newer build's provider), kept as they are and written back on save.
+    private var unreadable: [Any] = []
     /// Calendar lives in its own app (Dayroom) instead of a Mailroom tab.
     @Published private(set) var separateCalendar = false
 
@@ -201,17 +205,45 @@ final class AccountStore: ObservableObject {
         let sep = defaults.object(forKey: "separateCalendar") as? Bool
             ?? (Bundle.main.object(forInfoDictionaryKey: "HGSeparateCalendarDefault") as? Bool ?? false)
         if sep != separateCalendar { separateCalendar = sep }
-        guard let data = defaults.data(forKey: "accounts"),
-              let list = try? JSONDecoder().decode([Account].self, from: data) else {
+        guard let data = defaults.data(forKey: "accounts"), let list = Self.decodeAccounts(data) else {
+            unreadable = []
             if !accounts.isEmpty { accounts = [] }
             return
         }
-        if list != accounts { accounts = list }
+        unreadable = list.unreadable
+        if list.accounts != accounts { accounts = list.accounts }
+    }
+
+    /// The saved list, one entry at a time: an entry this build can't decode (a provider added later) is skipped
+    /// and kept aside, never a reason to drop every account.
+    static func decodeAccounts(_ data: Data) -> (accounts: [Account], unreadable: [Any])? {
+        guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+        var accounts: [Account] = []
+        var unreadable: [Any] = []
+        for item in raw {
+            if JSONSerialization.isValidJSONObject(item),
+               let d = try? JSONSerialization.data(withJSONObject: item),
+               let a = try? JSONDecoder().decode(Account.self, from: d) {
+                accounts.append(a)
+            } else {
+                unreadable.append(item)
+            }
+        }
+        return (accounts, unreadable)
     }
 
     /// Writes only the account list, so an edit in one app never overwrites the other's calendar setting.
+    /// Entries this build couldn't read go back at the end, so a newer build still finds them.
     private func save() {
-        if let data = try? JSONEncoder().encode(accounts) { defaults.set(data, forKey: "accounts") }
+        if var data = try? JSONEncoder().encode(accounts) {
+            if !unreadable.isEmpty, var list = (try? JSONSerialization.jsonObject(with: data)) as? [Any] {
+                list.append(contentsOf: unreadable)
+                if JSONSerialization.isValidJSONObject(list), let merged = try? JSONSerialization.data(withJSONObject: list) {
+                    data = merged
+                }
+            }
+            defaults.set(data, forKey: "accounts")
+        }
         broadcast()
     }
 
