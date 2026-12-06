@@ -1,0 +1,22 @@
+{
+  "name": "mailroom-push",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Push server for the Mailroom iPhone app: Gmail watch to Pub/Sub to APNs, on a Cloudflare Worker.",
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.test.json",
+    "test": "vitest run",
+    "pair-code": "node scripts/pair-code.mjs",
+    "db:migrate": "wrangler d1 migrations apply mailroom-push --remote"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261201.1",
+    "@types/node": "^26.6.11",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.170.0"
+  }
+}
