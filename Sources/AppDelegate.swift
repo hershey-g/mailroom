@@ -30,45 +30,87 @@ private extension NSToolbarItem.Identifier {
     static let forward = NSToolbarItem.Identifier("forward")
     static let reload = NSToolbarItem.Identifier("reload")
     static let accounts = NSToolbarItem.Identifier("accounts")
+    static let services = NSToolbarItem.Identifier("services")
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSToolbarDelegate, UNUserNotificationCenterDelegate {
     let model = AppModel.shared
-    private var service: Service { model.service }
+    private var role: AppRole { model.role }
     private var window: NSWindow!
     private var settingsWindow: NSWindow?
     private let container = ContainerViewController()
     private lazy var onboarding = NSHostingView(rootView: AddAccountView())
     private let accountSwitch = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: nil, action: nil)
+    private let serviceSwitch = NSSegmentedControl(labels: ["Mail", "Calendar"], trackingMode: .selectOne, target: nil, action: nil)
     private let accountsMenu = NSMenu(title: "Accounts")
     private var watchers: [String: MailWatcher] = [:]
     private var reminders: MeetingReminders?
     private var pendingURLs: [URL] = []
+    private var viewMenu: NSMenu?
+    private var serviceItemsAnchor = 0
+    private var serviceItems: [NSMenuItem] = []
+    /// Dayroom has checked, at launch, that Calendar really is meant to be its own app.
+    private var calendarSettled = false
+
+    /// Opened while Calendar lives inside Mailroom (Spotlight, an old login item): ask instead of running twice.
+    private func confirmCalendarRole() {
+        guard !model.store.separateCalendar else { calendarSettled = true; return }
+        Task { @MainActor in
+            await MeetingReminders.clearAll()
+            let a = NSAlert()
+            a.messageText = "Calendar is showing inside \(AppRole.mailAppName)"
+            a.informativeText = "Use \(role.name) as your calendar app instead? \(AppRole.mailAppName) will hand Calendar over to it."
+            a.addButton(withTitle: "Use \(role.name)")
+            a.addButton(withTitle: "Quit")
+            NSApp.activate()
+            if a.runModal() == .alertFirstButtonReturn {
+                model.store.setSeparateCalendar(true)
+                calendarSettled = true
+                reminders?.trigger()
+            } else {
+                NSApp.terminate(nil)
+            }
+        }
+    }
     private var cancellables = Set<AnyCancellable>()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.mainMenu = buildMenu()
+        WebExtensionsHost.shared.start()
         model.bootstrap()
         buildWindow()
 
-        model.$accountID
+        model.$accountID.combineLatest(model.$service)
             .receive(on: RunLoop.main)
-            .sink { [weak self] id in self?.showAccount(id) }
+            .sink { [weak self] _ in self?.showCurrent() }
             .store(in: &cancellables)
         model.$panes
             .receive(on: RunLoop.main)
             .sink { [weak self] panes in self?.panesChanged(panes) }
             .store(in: &cancellables)
+        model.store.$separateCalendar
+            .receive(on: RunLoop.main)
+            .sink { [weak self] on in
+                DispatchQueue.main.async {
+                    self?.accountsChanged()
+                    self?.reminders?.trigger()
+                    // Dayroom steps aside when Calendar goes back into Mailroom: clear its alerts, then quit.
+                    if self?.role == .calendar, !on, self?.calendarSettled == true {
+                        Task { @MainActor in await MeetingReminders.clearAll(); NSApp.terminate(nil) }
+                    }
+                }
+            }
+            .store(in: &cancellables)
         model.store.$accounts
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.accountsChanged() }
             .store(in: &cancellables)
-        model.$unread
+        model.$unread.map { _ in () }.merge(with: model.$pendingInvites.map { _ in () })
             .receive(on: RunLoop.main)
             .sink { [weak self] _ in self?.updateSwitch() }
             .store(in: &cancellables)
-        showAccount(model.accountID)
+        showCurrent()
         showMain()
 
         let center = UNUserNotificationCenter.current()
@@ -77,15 +119,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             DispatchQueue.main.asyncAfter(deadline: .now() + 2) { Task { @MainActor in await Notifs.warnIfOff() } }
         }
 
-        if service == .calendar {
-            let r = MeetingReminders()
-            r.start()
-            reminders = r
+        // Meeting reminders run in whichever app shows calendar (they stand down when Dayroom takes over).
+        let r = MeetingReminders()
+        r.start()
+        reminders = r
+        if role == .calendar {
             refreshCalendarIcon()
             NotificationCenter.default.addObserver(self, selector: #selector(refreshCalendarIcon),
                                                    name: .NSCalendarDayChanged, object: nil)
+        } else {
+            CalendarApp.keepInSync()
+        }
+        // Outlook's own web notifications stand in when its message list can't be read directly.
+        Outlook.onWebNotification = { [weak self] accountID, title, body, _ in
+            self?.outlookWebNotification(accountID: accountID, title: title, body: body)
         }
         Updater.shared.start()
+        if role == .calendar { confirmCalendarRole() }
 
         pendingURLs.forEach(model.handleIncoming)
         pendingURLs.removeAll()
@@ -109,33 +159,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
 
     // MARK: Accounts
 
-    private func panesChanged(_ panes: [String: WebPane]) {
-        guard service == .mail else { return }
-        for (id, w) in watchers where panes[id] == nil { w.stop(); watchers[id] = nil }
-        for (id, pane) in panes where watchers[id] == nil {
+    private func panesChanged(_ panes: [PaneKey: WebPane]) {
+        for (id, w) in watchers where panes[PaneKey(account: id, service: .mail)] == nil { w.stop(); watchers[id] = nil }
+        for (key, pane) in panes where key.service == .mail && watchers[key.account] == nil {
             let w = MailWatcher(pane: pane)
             w.start()
-            watchers[id] = w
+            watchers[key.account] = w
         }
+        showCurrent()
     }
 
     private func accountsChanged() {
         updateSwitch()
         rebuildAccountsMenu()
-        showAccount(model.accountID)
+        rebuildServiceItems()
+        showCurrent()
+    }
+
+    /// View menu: Mail ⌥⌘1 / Calendar ⌥⌘2 (or "Open Dayroom" when Calendar has its own app).
+    private func rebuildServiceItems() {
+        guard let v = viewMenu, role == .mail else { return }
+        serviceItems.forEach { v.removeItem($0) }
+        let m = NSMenuItem(title: "Mail", action: #selector(showMailService), keyEquivalent: "1")
+        let calTitle = model.services.contains(.calendar) ? "Calendar" : "Open \(AppRole.calendarAppName)"
+        let c = NSMenuItem(title: calTitle, action: #selector(showCalendarService), keyEquivalent: "2")
+        for i in [m, c] { i.target = self; i.keyEquivalentModifierMask = [.command, .option] }
+        let items = [m, c, NSMenuItem.separator()]
+        for (i, it) in items.enumerated() { v.insertItem(it, at: min(serviceItemsAnchor + i, v.numberOfItems)) }
+        serviceItems = items
+    }
+
+    /// Outlook's own notifications are a last resort: mail panes only, only in Mailroom, only when the
+    /// account wants all mail (they can't tell Focused apart), and only while the direct route is down.
+    private func outlookWebNotification(accountID: String, title: String, body: String) {
+        guard role == .mail, !accountID.hasSuffix("#calendar"),
+              let a = model.store.find(accountID), a.alerts == .all else { return }
+        guard let w = watchers[accountID], !w.outlookListWorks else { return }
+        let c = UNMutableNotificationContent()
+        c.title = title + (model.accounts.count > 1 ? " · \(a.label)" : "")
+        c.body = body
+        c.sound = .default
+        c.threadIdentifier = accountID
+        c.userInfo = ["account": accountID, "message": ""]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: c, trigger: nil))
     }
 
     private func updateSwitch() {
         let list = model.accounts
         accountSwitch.segmentCount = list.count
         for (i, a) in list.enumerated() {
-            let n = service == .mail ? (model.unread[a.id] ?? 0) : 0
+            let n = model.service == .mail ? (model.unread[a.id] ?? 0) : 0
             accountSwitch.setLabel(n > 0 ? "\(a.label)  \(n)" : a.label, forSegment: i)
             accountSwitch.setToolTip(a.email.lowercased(), forSegment: i)
         }
         if let id = model.accountID, let i = list.firstIndex(where: { $0.id == id }) { accountSwitch.selectedSegment = i }
         accountSwitch.isHidden = list.count < 2
         accountSwitch.sizeToFit()
+
+        let services = model.services
+        serviceSwitch.isHidden = services.count < 2 || list.isEmpty
+        serviceSwitch.selectedSegment = model.service == .mail ? 0 : 1
+        let pending = model.pendingInvites
+        serviceSwitch.setLabel(pending > 0 ? "Calendar  \(pending)" : "Calendar", forSegment: 1)
+        serviceSwitch.setToolTip(pending > 0 ? "Calendar (⌥⌘2), \(pending) unanswered invite\(pending == 1 ? "" : "s")" : "Calendar (⌥⌘2)", forSegment: 1)
+        syncToolbarItems()
+    }
+
+    /// Only show the switches when there's something to switch; a hidden view still leaves an empty pill.
+    private func syncToolbarItems() {
+        guard let tb = window?.toolbar else { return }
+        func has(_ id: NSToolbarItem.Identifier) -> Int? { tb.items.firstIndex { $0.itemIdentifier == id } }
+        let wantServices = !serviceSwitch.isHidden
+        let wantAccounts = !accountSwitch.isHidden
+        if !wantAccounts, let i = has(.accounts) { tb.removeItem(at: i) }
+        if !wantServices, let i = has(.services) { tb.removeItem(at: i) }
+        let anchor = (tb.items.firstIndex { $0.itemIdentifier == .flexibleSpace } ?? 1) + 1
+        if wantServices, has(.services) == nil { tb.insertItem(withItemIdentifier: .services, at: anchor) }
+        if wantAccounts, has(.accounts) == nil {
+            tb.insertItem(withItemIdentifier: .accounts, at: (has(.services) ?? (anchor - 1)) + 1)
+        }
     }
 
     private func rebuildAccountsMenu() {
@@ -163,7 +265,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         window.isReleasedWhenClosed = false
         window.delegate = self
         window.minSize = NSSize(width: 820, height: 560)
-        window.title = service.appName
+        window.title = role.name
         // When the app shows its window (notification click, Dock), bring it to the desktop you're on
         // instead of yanking you to whichever desktop it was last on.
         window.collectionBehavior.insert(.moveToActiveSpace)
@@ -171,19 +273,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         accountSwitch.target = self
         accountSwitch.action = #selector(accountSwitched(_:))
         accountSwitch.segmentDistribution = .fit
+        serviceSwitch.target = self
+        serviceSwitch.action = #selector(serviceSwitched(_:))
+        serviceSwitch.setImage(NSImage(systemSymbolName: "envelope", accessibilityDescription: "Mail"), forSegment: 0)
+        serviceSwitch.setImage(NSImage(systemSymbolName: "calendar", accessibilityDescription: "Calendar"), forSegment: 1)
+        serviceSwitch.setToolTip("Mail (⌥⌘1)", forSegment: 0)
+        serviceSwitch.setToolTip("Calendar (⌥⌘2)", forSegment: 1)
 
-        let toolbar = NSToolbar(identifier: "HGToolbar.\(service.rawValue)")
+        let toolbar = NSToolbar(identifier: "HGToolbar.\(role.rawValue)")
         toolbar.delegate = self
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
         window.toolbarStyle = .unified
 
-        let frameName = "Main.\(service.rawValue)"
+        let frameName = "Main.\(role.rawValue)"
         if !window.setFrameUsingName(frameName) {
             window.setContentSize(NSSize(width: 1400, height: 900))
             window.center()
         }
         window.setFrameAutosaveName(frameName)
+        WebExtensionsHost.shared.windowCreated(window)
+        WebExtensionsHost.shared.onToolbarChange = { [weak self] in self?.refreshExtensionItems() }
+    }
+
+    /// Extension buttons sit just before Reload; swap them in place when the set changes.
+    private func refreshExtensionItems() {
+        guard let tb = window?.toolbar else { return }
+        let ext = Set(WebExtensionsHost.shared.toolbarItemIdentifiers)
+        for i in stride(from: tb.items.count - 1, through: 0, by: -1) where tb.items[i].itemIdentifier.rawValue.hasPrefix("webext.")
+            || (ext.contains(tb.items[i].itemIdentifier)) {
+            tb.removeItem(at: i)
+        }
+        let at = tb.items.firstIndex { $0.itemIdentifier == .reload } ?? tb.items.count
+        for (n, id) in WebExtensionsHost.shared.toolbarItemIdentifiers.enumerated() {
+            tb.insertItem(withItemIdentifier: id, at: at + n)
+        }
     }
 
     func showMain() {
@@ -191,15 +315,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         window.makeKeyAndOrderFront(nil)
     }
 
-    private func showAccount(_ id: String?) {
-        guard let id, let pane = model.panes[id] else {
+    private func showCurrent() {
+        guard window != nil else { return }
+        guard let pane = model.currentPane else {
             container.show(onboarding)
             window.subtitle = ""
+            updateSwitch()
             return
         }
         container.show(pane.webView)
+        WebExtensionsHost.shared.webViewActivated(pane.webView, in: window)
+        window.title = model.services.count > 1 ? "\(role.name) · \(model.service.title)" : role.name
         window.subtitle = pane.account.email.lowercased()
         updateSwitch()
+    }
+
+    @objc private func serviceSwitched(_ sender: NSSegmentedControl) {
+        model.show(sender.selectedSegment == 0 ? .mail : .calendar)
+    }
+
+    @objc func showMailService() { model.show(.mail); showMain() }
+    @objc func showCalendarService() {
+        if model.services.contains(.calendar) { model.show(.calendar); showMain() }
+        else { Sibling.launch(.calendar, account: model.accountID) }
     }
 
     @objc private func accountSwitched(_ sender: NSSegmentedControl) {
@@ -218,7 +356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func openSettings() {
         if settingsWindow == nil {
             let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
-            w.title = "\(service.appName) Settings"
+            w.title = "\(role.name) Settings"
             w.styleMask = [.titled, .closable]
             w.isReleasedWhenClosed = false
             w.collectionBehavior.insert(.moveToActiveSpace)
@@ -232,15 +370,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.back, .forward, .flexibleSpace, .accounts, .flexibleSpace, .reload]
+        [.back, .forward, .flexibleSpace, .services, .accounts, .flexibleSpace, .reload]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        toolbarDefaultItemIdentifiers(toolbar) + [.space]
+        toolbarDefaultItemIdentifiers(toolbar) + [.space] + WebExtensionsHost.shared.toolbarItemIdentifiers
     }
 
     func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                  willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        if id == .services {
+            let item = NSToolbarItem(itemIdentifier: id)
+            item.label = "Mail or Calendar"
+            item.view = serviceSwitch
+            item.visibilityPriority = .high
+            return item
+        }
         if id == .accounts {
             let item = NSToolbarItem(itemIdentifier: id)
             item.label = "Account"
@@ -248,6 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             item.visibilityPriority = .high
             return item
         }
+        if let ext = WebExtensionsHost.shared.toolbarItem(for: id) { return ext }
         let spec: (String, String, Selector)
         switch id {
         case .back: spec = ("Back", "chevron.left", #selector(goBack))
@@ -275,7 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     @objc func zoomOut() { if let w = model.currentPane?.webView { w.pageZoom = max(w.pageZoom - 0.1, 0.5) } }
     @objc func zoomReset() { model.currentPane?.webView.pageZoom = 1 }
     @objc func showMainWindow() { showMain() }
-    @objc func openSibling() { Sibling.launch(service.other, account: model.accountID) }
+    @objc func openSibling() { Sibling.launch(role == .mail ? .calendar : .mail, account: model.accountID) }
     @objc func checkForUpdates() { Task { await Updater.shared.check(silent: false) } }
     @objc func openProjectPage() { NSWorkspace.shared.open(projectPage) }
     @objc func openAuthorPage() { NSWorkspace.shared.open(authorPage) }
@@ -290,14 +436,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         credits.append(NSAttributedString(string: "hersheyg.com", attributes: [
             .font: NSFont.systemFont(ofSize: 11), .link: authorPage,
         ]))
-        credits.append(NSAttributedString(string: "\n\nNot affiliated with Google.", attributes: [
+        credits.append(NSAttributedString(string: "\n\nNot affiliated with Google, Microsoft or Apple.", attributes: [
             .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor,
         ]))
         let para = NSMutableParagraphStyle()
         para.alignment = .center
         credits.addAttribute(.paragraphStyle, value: para, range: NSRange(location: 0, length: credits.length))
         NSApp.activate()
-        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits, .applicationName: service.appName])
+        NSApp.orderFrontStandardAboutPanel(options: [.credits: credits, .applicationName: role.name])
     }
 
     @objc func selectAccount(_ sender: NSMenuItem) {
@@ -328,18 +474,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         let info = response.notification.request.content.userInfo
         let account = info["account"] as? String ?? ""
         let message = info["message"] as? String ?? ""
-        let zoom = (info["zoom"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
+        let join = (info["join"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
         let link = (info["link"] as? String).flatMap { $0.isEmpty ? nil : URL(string: $0) }
         let kind = info["kind"] as? String
         let action = response.actionIdentifier
+        if let code = info["code"] as? String {
+            // Sign-in code alert: Copy (or tapping it) copies the code, nothing else.
+            DispatchQueue.main.async { MainActor.assumeIsolated { VerificationCodes.copy(code) } }
+            completionHandler()
+            return
+        }
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 let model = AppModel.shared
                 // Meeting alerts: "Join Zoom" (or tapping the starting-now alert) goes straight into Zoom.
                 if kind != nil {
-                    if let zoom, action == MeetingReminders.joinAction || kind == "now" {
-                        Links.openExternally(zoom)
-                    } else if let link, model.panes[account] != nil {
+                    if let join, action == MeetingReminders.joinAction || kind == "now" {
+                        Links.openExternally(join)
+                    } else if let link, model.pane(account, .calendar) != nil {
                         model.route(link, account: account, service: .calendar)   // opens the event
                     } else {
                         model.select(account)
@@ -348,10 +500,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
                     return
                 }
                 (NSApp.delegate as? AppDelegate)?.showMain()
-                if message.isEmpty {
+                if message.isEmpty && link == nil {
                     model.select(account)
+                    model.show(.mail)
                 } else {
-                    model.openMessage(account: account, messageID: message)
+                    model.openMessage(account: account, messageID: message, link: link)
                 }
             }
         }
@@ -362,7 +515,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
 
     private func buildMenu() -> NSMenu {
         let main = NSMenu()
-        let name = service.appName
+        let name = role.name
 
         func add(_ menu: NSMenu, _ title: String, _ sel: Selector?, _ key: String = "",
                  _ mods: NSEvent.ModifierFlags = .command, target: AnyObject? = nil) {
@@ -384,7 +537,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         if Updater.enabled { add(appMenu, "Check for Updates…", #selector(checkForUpdates), target: self) }
         appMenu.addItem(.separator())
         add(appMenu, "Settings…", #selector(openSettings), ",", target: self)
-        add(appMenu, "Open \(service.other.appName)", #selector(openSibling), "o", [.command, .shift], target: self)
+        if role == .calendar {
+            add(appMenu, "Open \(AppRole.mailAppName)", #selector(openSibling), "o", [.command, .shift], target: self)
+        }
         appMenu.addItem(.separator())
         add(appMenu, "Hide \(name)", #selector(NSApplication.hide(_:)), "h")
         add(appMenu, "Hide Others", #selector(NSApplication.hideOtherApplications(_:)), "h", [.command, .option])
@@ -409,15 +564,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         add(edit, "Select All", #selector(NSText.selectAll(_:)), "a")
 
         let view = submenu("View")
+        viewMenu = view
         let accountsItem = NSMenuItem(title: "Accounts", action: nil, keyEquivalent: "")
         accountsItem.submenu = accountsMenu
         view.addItem(accountsItem)
         rebuildAccountsMenu()
         view.addItem(.separator())
+        serviceItemsAnchor = view.numberOfItems
         add(view, "Back", #selector(goBack), "[", target: self)
         add(view, "Forward", #selector(goForward), "]", target: self)
         add(view, "Reload", #selector(reloadPage), "r", target: self)
-        add(view, service.homeTitle, #selector(goHome), "r", [.command, .shift], target: self)
+        add(view, "Go Home", #selector(goHome), "r", [.command, .shift], target: self)
         view.addItem(.separator())
         add(view, "Actual Size", #selector(zoomReset), "0", target: self)
         add(view, "Zoom In", #selector(zoomIn), "+", target: self)

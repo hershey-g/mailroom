@@ -2,7 +2,7 @@
 # Reopen whatever was running before the update, as the logged-in user.
 CU=$(/usr/bin/stat -f%Su /dev/console)
 CUID=$(/usr/bin/id -u "$CU" 2>/dev/null || echo "")
-for pair in "MailForGmail:Mail for Gmail" "CalForGoogle:Calendar for Google"; do
+for pair in "Mailroom:Mailroom"; do
   exe="${pair%%:*}"; app="${pair#*:}"
   if [ -f "/private/var/run/hgapps-reopen-$exe" ]; then
     /bin/rm -f "/private/var/run/hgapps-reopen-$exe"
@@ -11,4 +11,9 @@ for pair in "MailForGmail:Mail for Gmail" "CalForGoogle:Calendar for Google"; do
     fi
   fi
 done
+# Dayroom was quit for the update; Mailroom reinstalls and reopens it on its next launch.
+if [ -f "/private/var/run/hgapps-reopen-Dayroom" ]; then
+  /bin/rm -f "/private/var/run/hgapps-reopen-Dayroom"
+  [ -n "$CU" ] && /usr/bin/sudo -u "$CU" /usr/bin/defaults write com.hersheyg.mailroom.shared reopenDayroom -bool true || true
+fi
 exit 0
