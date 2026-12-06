@@ -32,13 +32,14 @@ enum AppRole: String {
 }
 
 enum Provider: String, Codable, CaseIterable, Identifiable {
-    case google, microsoftWork, microsoftPersonal
+    case google, microsoftWork, microsoftPersonal, icloud
     var id: String { rawValue }
     var title: String {
         switch self {
         case .google: return "Gmail / Google Workspace"
         case .microsoftWork: return "Outlook / Microsoft 365 (work or school)"
         case .microsoftPersonal: return "Outlook.com / Hotmail (personal)"
+        case .icloud: return "iCloud Mail"
         }
     }
     var short: String {
@@ -46,14 +47,24 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         case .google: return "Google"
         case .microsoftWork: return "Microsoft 365"
         case .microsoftPersonal: return "Outlook.com"
+        case .icloud: return "iCloud"
         }
     }
-    var isMicrosoft: Bool { self != .google }
+    /// Whose account it is, for "Nothing changes in your X account."
+    var company: String {
+        switch self {
+        case .google: return "Google"
+        case .microsoftWork, .microsoftPersonal: return "Microsoft"
+        case .icloud: return "Apple"
+        }
+    }
+    var isMicrosoft: Bool { self == .microsoftWork || self == .microsoftPersonal }
 
     /// Best guess from the address. Company domains could be either; the person picks.
     static func guess(for email: String) -> Provider? {
         let d = email.split(separator: "@").last.map { $0.lowercased() } ?? ""
         if ["gmail.com", "googlemail.com"].contains(d) { return .google }
+        if ["icloud.com", "me.com", "mac.com"].contains(d) { return .icloud }
         if ["outlook.com", "hotmail.com", "live.com", "msn.com", "passport.com"].contains(d)
             || d.hasPrefix("outlook.") || d.hasPrefix("hotmail.") || d.hasPrefix("live.") { return .microsoftPersonal }
         return nil
@@ -71,9 +82,21 @@ enum AlertMode: String, Codable, CaseIterable, Identifiable {
         case .off: return "Off"
         }
     }
-    /// Outlook has one "Focused" filter, shown once.
+    /// Outlook has one "Focused" filter, shown once. iCloud has no Primary or Important, so all or nothing.
     static func options(for provider: Provider) -> [AlertMode] {
-        provider.isMicrosoft ? [.primary, .all, .off] : [.primary, .important, .all, .off]
+        switch provider {
+        case .google: return [.primary, .important, .all, .off]
+        case .microsoftWork, .microsoftPersonal: return [.primary, .all, .off]
+        case .icloud: return [.all, .off]
+        }
+    }
+    /// The mode that actually applies: Outlook shows Important as Focused, iCloud treats any filter as all mail.
+    func effective(for provider: Provider) -> AlertMode {
+        switch provider {
+        case .google: return self
+        case .microsoftWork, .microsoftPersonal: return self == .important ? .primary : self
+        case .icloud: return isFiltered ? .all : self
+        }
     }
     /// Outlook treats Primary and Important the same: Focused inbox.
     var isFiltered: Bool { self == .primary || self == .important }
@@ -88,9 +111,9 @@ struct Account: Codable, Identifiable, Hashable {
     var provider: Provider
 
     init(id: String = UUID().uuidString, label: String, email: String, provider: Provider,
-         storeID: UUID = UUID(), alerts: AlertMode = .primary) {
+         storeID: UUID = UUID(), alerts: AlertMode? = nil) {
         self.id = id; self.label = label; self.email = email; self.provider = provider
-        self.storeID = storeID; self.alerts = alerts
+        self.storeID = storeID; self.alerts = alerts ?? (provider == .icloud ? .all : .primary)
     }
 
     init(from decoder: Decoder) throws {
@@ -99,8 +122,10 @@ struct Account: Codable, Identifiable, Hashable {
         label = try c.decode(String.self, forKey: .label)
         email = try c.decode(String.self, forKey: .email)
         storeID = try c.decode(UUID.self, forKey: .storeID)
-        alerts = try c.decodeIfPresent(AlertMode.self, forKey: .alerts) ?? .primary
+        // A provider this build doesn't know (added by a newer build) throws, so AccountStore keeps that entry
+        // aside instead of losing the whole list. An unknown alert mode just falls back to the default.
         provider = try c.decodeIfPresent(Provider.self, forKey: .provider) ?? .google
+        alerts = (try? c.decodeIfPresent(AlertMode.self, forKey: .alerts)) ?? .primary
     }
 
     func url(for service: Service) -> URL {
@@ -112,6 +137,9 @@ struct Account: Codable, Identifiable, Hashable {
         case (.microsoftWork, .calendar): return URL(string: "https://outlook.office.com/calendar/?login_hint=\(e)")!
         case (.microsoftPersonal, .mail): return URL(string: "https://outlook.live.com/mail/0/?login_hint=\(e)")!
         case (.microsoftPersonal, .calendar): return URL(string: "https://outlook.live.com/calendar/0/?login_hint=\(e)")!
+        // iCloud takes no sign-in hint; signed out, these same pages show Apple's sign-in.
+        case (.icloud, .mail): return URL(string: "https://www.icloud.com/mail/")!
+        case (.icloud, .calendar): return URL(string: "https://www.icloud.com/calendar/")!
         }
     }
 
@@ -123,7 +151,7 @@ struct Account: Codable, Identifiable, Hashable {
             let cont = service == .mail ? "https://mail.google.com/mail/u/0/" : "https://calendar.google.com/calendar/u/0/r"
             let c = cont.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? cont
             return URL(string: "https://accounts.google.com/ServiceLogin?service=\(service == .mail ? "mail" : "cl")&continue=\(c)&Email=\(e)&login_hint=\(e)")!
-        case .microsoftWork:
+        case .microsoftWork, .icloud:
             return url(for: service)
         case .microsoftPersonal:
             return URL(string: "https://outlook.live.com/owa/?nlp=1&login_hint=\(e)")!
@@ -135,6 +163,7 @@ struct Account: Codable, Identifiable, Hashable {
         switch domain {
         case "", "gmail.com", "googlemail.com": return "Gmail"
         case "outlook.com", "hotmail.com", "live.com", "msn.com": return "Outlook"
+        case "icloud.com", "me.com", "mac.com": return "iCloud"
         default:
             let name = domain.split(separator: ".").first.map(String.init) ?? domain
             return name.prefix(1).uppercased() + name.dropFirst()
@@ -155,6 +184,8 @@ final class AccountStore: ObservableObject {
 
     let defaults: UserDefaults
     @Published private(set) var accounts: [Account] = []
+    /// Saved entries this build can't read (a newer build's provider), kept as they are and written back on save.
+    private var unreadable: [Any] = []
     /// Calendar lives in its own app (Dayroom) instead of a Mailroom tab.
     @Published private(set) var separateCalendar = false
 
@@ -174,17 +205,45 @@ final class AccountStore: ObservableObject {
         let sep = defaults.object(forKey: "separateCalendar") as? Bool
             ?? (Bundle.main.object(forInfoDictionaryKey: "HGSeparateCalendarDefault") as? Bool ?? false)
         if sep != separateCalendar { separateCalendar = sep }
-        guard let data = defaults.data(forKey: "accounts"),
-              let list = try? JSONDecoder().decode([Account].self, from: data) else {
+        guard let data = defaults.data(forKey: "accounts"), let list = Self.decodeAccounts(data) else {
+            unreadable = []
             if !accounts.isEmpty { accounts = [] }
             return
         }
-        if list != accounts { accounts = list }
+        unreadable = list.unreadable
+        if list.accounts != accounts { accounts = list.accounts }
+    }
+
+    /// The saved list, one entry at a time: an entry this build can't decode (a provider added later) is skipped
+    /// and kept aside, never a reason to drop every account.
+    static func decodeAccounts(_ data: Data) -> (accounts: [Account], unreadable: [Any])? {
+        guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+        var accounts: [Account] = []
+        var unreadable: [Any] = []
+        for item in raw {
+            if JSONSerialization.isValidJSONObject(item),
+               let d = try? JSONSerialization.data(withJSONObject: item),
+               let a = try? JSONDecoder().decode(Account.self, from: d) {
+                accounts.append(a)
+            } else {
+                unreadable.append(item)
+            }
+        }
+        return (accounts, unreadable)
     }
 
     /// Writes only the account list, so an edit in one app never overwrites the other's calendar setting.
+    /// Entries this build couldn't read go back at the end, so a newer build still finds them.
     private func save() {
-        if let data = try? JSONEncoder().encode(accounts) { defaults.set(data, forKey: "accounts") }
+        if var data = try? JSONEncoder().encode(accounts) {
+            if !unreadable.isEmpty, var list = (try? JSONSerialization.jsonObject(with: data)) as? [Any] {
+                list.append(contentsOf: unreadable)
+                if JSONSerialization.isValidJSONObject(list), let merged = try? JSONSerialization.data(withJSONObject: list) {
+                    data = merged
+                }
+            }
+            defaults.set(data, forKey: "accounts")
+        }
         broadcast()
     }
 
@@ -229,6 +288,16 @@ final class AccountStore: ObservableObject {
         if let a = find(id) {
             let list = Set((defaults.stringArray(forKey: "removedStores") ?? []) + [a.storeID.uuidString])
             defaults.set(Array(list), forKey: "removedStores")
+            if a.provider == .icloud {
+                // The password belongs to the mail app's Keychain item. Delete it here when this is the mail app,
+                // otherwise leave a note so the mail app deletes it next time it runs.
+                if AppRole.current == .mail {
+                    ICloudKeychain.delete(a.id)
+                } else {
+                    let pending = Set((defaults.stringArray(forKey: "removedICloudPasswords") ?? []) + [a.id])
+                    defaults.set(Array(pending), forKey: "removedICloudPasswords")
+                }
+            }
         }
         accounts.removeAll { $0.id == id }
         save()
@@ -338,6 +407,11 @@ final class AppModel: ObservableObject {
     }
 
     private func purgeRemovedStores() {
+        if role == .mail, let pending = store.defaults.stringArray(forKey: "removedICloudPasswords"), !pending.isEmpty {
+            let liveIDs = Set(store.accounts.map(\.id))
+            for id in pending where !liveIDs.contains(id) { ICloudKeychain.delete(id); ICloudStatus.shared.clear(id) }
+            store.defaults.removeObject(forKey: "removedICloudPasswords")
+        }
         let live = Set(store.accounts.map(\.storeID))
         for id in store.removedStores where !live.contains(id) {
             Task {

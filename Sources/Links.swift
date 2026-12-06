@@ -21,9 +21,24 @@ enum Links {
         return outlookHosts.contains(h)
     }
 
+    /// iCloud on the web. Mail and Calendar are paths on the same host.
+    static let iCloudWebHosts: Set<String> = ["www.icloud.com", "icloud.com"]
+
+    /// icloud.com or a real subdomain of it (whole labels, never "evil-icloud.com" or "icloud.com.evil.net").
+    static func isICloudHost(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http" else { return false }
+        return host(url, is: "icloud.com")
+    }
+
     /// Which pane a provider URL belongs in, if any.
     static func service(for url: URL) -> Service? {
         let h = url.host?.lowercased() ?? ""
+        if iCloudWebHosts.contains(h), url.scheme?.lowercased() == "https" {
+            let p = url.path.lowercased()
+            if p == "/mail" || p.hasPrefix("/mail/") { return .mail }
+            if p == "/calendar" || p.hasPrefix("/calendar/") { return .calendar }
+            return nil   // the iCloud home page, Drive, Photos...: not a pane of its own
+        }
         if h == "mail.google.com" { return .mail }
         if h == "calendar.google.com" { return .calendar }
         if outlookHosts.contains(h) {
@@ -35,7 +50,7 @@ enum Links {
         return nil
     }
 
-    /// Sign-in pages for Google and Microsoft. These stay in the app.
+    /// Sign-in pages for Google, Microsoft and Apple. These stay in the app.
     static func isAuth(_ url: URL) -> Bool {
         let h = url.host?.lowercased() ?? ""
         let exact: Set<String> = [
@@ -44,7 +59,30 @@ enum Links {
             "account.microsoft.com", "login.windows.net", "device.login.microsoftonline.com",
             "autologon.microsoftazuread-sso.com", "aadcdn.msauth.net", "aadcdn.msftauth.net",
         ]
-        return exact.contains(h) || host(url, is: "msauth.net") || host(url, is: "msftauth.net")
+        return exact.contains(h) || host(url, is: "msauth.net") || host(url, is: "msftauth.net") || isAppleAuth(url)
+    }
+
+    /// Apple ID sign-in (the idmsa.apple.com frame iCloud shows, two-factor, account pages) and the iCloud home
+    /// page, which shows while signing in. Exact Apple hosts only, never the rest of apple.com. Other iCloud
+    /// pages (Drive, Photos, Notes, shared links) are not sign-in: they open in the default browser.
+    static func isAppleAuth(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https" else { return false }
+        let h = url.host?.lowercased() ?? ""
+        let apple: Set<String> = ["idmsa.apple.com", "appleid.apple.com", "account.apple.com", "iforgot.apple.com"]
+        if apple.contains(h) { return true }
+        return iCloudWebHosts.contains(h) && (url.path.isEmpty || url.path == "/")
+    }
+
+    /// Hosts that show public iCloud pages (iCloud Drive, Photos and Keynote links, the beta site) rather than
+    /// serve the signed-in Mail app.
+    static let iCloudPublicHosts: Set<String> = ["www.icloud.com", "icloud.com", "share.icloud.com", "beta.icloud.com"]
+
+    /// What iCloud Mail itself loads for the signed-in session: its service hosts (p68-mailws.icloud.com and the
+    /// like) and attachment and Mail Drop downloads (icloud-content.com). Not www.icloud.com or share links.
+    static func isICloudContent(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https" else { return false }
+        if host(url, is: "icloud-content.com") { return true }
+        return isICloudHost(url) && !iCloudPublicHosts.contains(url.host?.lowercased() ?? "")
     }
 
     /// Hosts that serve attachments and previews for the signed-in session.
@@ -52,6 +90,7 @@ enum Links {
         host(url, is: "googleusercontent.com") || host(url, is: "attachments.office.net")
             || host(url, is: "outlook.office.com")
             || host(url, is: "outlook.live.com") || host(url, is: "outlook.office365.com")
+            || isICloudContent(url)
     }
 
     /// Gmail wraps outbound links as https://www.google.com/url?q=<target>; Outlook uses safelinks. Unwrap both.

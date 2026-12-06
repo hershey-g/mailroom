@@ -436,7 +436,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         credits.append(NSAttributedString(string: "hersheyg.com", attributes: [
             .font: NSFont.systemFont(ofSize: 11), .link: authorPage,
         ]))
-        credits.append(NSAttributedString(string: "\n\nNot affiliated with Google or Microsoft.", attributes: [
+        credits.append(NSAttributedString(string: "\n\nNot affiliated with Google, Microsoft or Apple.", attributes: [
             .font: NSFont.systemFont(ofSize: 10), .foregroundColor: NSColor.secondaryLabelColor,
         ]))
         let para = NSMutableParagraphStyle()
