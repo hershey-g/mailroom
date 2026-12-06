@@ -587,8 +587,12 @@ final class IMAPConnection: @unchecked Sendable {
 
     /// Tries each user name with the password. Throws `.rejected` when every one is refused.
     func login(users: [String], password: String) async throws -> String {
+        // Only printable ASCII goes into a quoted string. A CR or LF would end the LOGIN line and start another
+        // command, so a password or address with one can't be sent at all, and it can't be right either.
+        guard Self.isQuotable(password) else { throw ICloudMail.Failure.rejected }
         var lastRejected = false
         for user in users where !user.isEmpty {
+            guard Self.isQuotable(user) else { lastRejected = true; continue }
             let reply = try await command("LOGIN \(Self.quote(user)) \(Self.quote(password))", redact: true)
             if reply.ok { return user }
             let code = reply.statusText.uppercased()
@@ -600,6 +604,13 @@ final class IMAPConnection: @unchecked Sendable {
         throw lastRejected ? ICloudMail.Failure.rejected : ICloudMail.Failure.unreachable("no user")
     }
 
+    /// Printable ASCII only (0x20 to 0x7E): no CR, LF, NUL or other control characters, nothing IMAP4rev1
+    /// can't carry in a quoted string.
+    static func isQuotable(_ s: String) -> Bool {
+        s.utf8.allSatisfy { $0 >= 0x20 && $0 <= 0x7E }
+    }
+
+    /// IMAP quoted string. Callers check `isQuotable` first.
     static func quote(_ s: String) -> String {
         "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
     }
