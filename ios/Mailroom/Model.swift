@@ -10,13 +10,14 @@ enum Service: String, CaseIterable, Codable, Identifiable {
 }
 
 enum Provider: String, Codable, CaseIterable, Identifiable {
-    case google, microsoftWork, microsoftPersonal
+    case google, microsoftWork, microsoftPersonal, icloud
     var id: String { rawValue }
     var title: String {
         switch self {
         case .google: return "Gmail / Google Workspace"
         case .microsoftWork: return "Microsoft 365 (work or school)"
         case .microsoftPersonal: return "Outlook.com / Hotmail"
+        case .icloud: return "iCloud Mail"
         }
     }
     var short: String {
@@ -24,9 +25,27 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         case .google: return "Google"
         case .microsoftWork: return "Microsoft 365"
         case .microsoftPersonal: return "Outlook.com"
+        case .icloud: return "iCloud"
         }
     }
-    var isMicrosoft: Bool { self != .google }
+    /// Who runs the sign-in page, for messages ("Microsoft stopped access").
+    var company: String {
+        switch self {
+        case .google: return "Google"
+        case .microsoftWork, .microsoftPersonal: return "Microsoft"
+        case .icloud: return "Apple"
+        }
+    }
+    var isMicrosoft: Bool { self == .microsoftWork || self == .microsoftPersonal }
+
+    /// The provider name the push server uses.
+    var pushProvider: String {
+        switch self {
+        case .google: return "google"
+        case .microsoftWork, .microsoftPersonal: return "microsoft"
+        case .icloud: return "icloud"
+        }
+    }
 
     /// Best guess from the address. Company domains could be either; the person picks.
     static func guess(for email: String) -> Provider? {
@@ -34,6 +53,7 @@ enum Provider: String, Codable, CaseIterable, Identifiable {
         if ["gmail.com", "googlemail.com"].contains(d) { return .google }
         if ["outlook.com", "hotmail.com", "live.com", "msn.com", "passport.com"].contains(d)
             || d.hasPrefix("outlook.") || d.hasPrefix("hotmail.") || d.hasPrefix("live.") { return .microsoftPersonal }
+        if ["icloud.com", "me.com", "mac.com"].contains(d) { return .icloud }
         return nil
     }
 }
@@ -45,7 +65,7 @@ struct Account: Codable, Identifiable, Hashable {
     var provider: Provider
     /// Each account signs in inside its own WKWebsiteDataStore, so sessions never mix.
     var storeID: UUID
-    /// Push alerts for this account (Google only; the push server reads Gmail).
+    /// Push alerts for this account (the push server watches Gmail, Outlook and iCloud mailboxes).
     var alerts: Bool
 
     init(id: String = UUID().uuidString, label: String, email: String, provider: Provider,
@@ -54,7 +74,9 @@ struct Account: Codable, Identifiable, Hashable {
         self.storeID = storeID; self.alerts = alerts
     }
 
-    var supportsPush: Bool { provider == .google }
+    /// Every provider can get alerts now. Google and Microsoft connect through a sign-in page,
+    /// iCloud with an app-specific password.
+    var supportsPush: Bool { true }
 
     /// Same URLs as the Mac app. On an iPhone user agent Gmail redirects these to its mobile web UI.
     func url(for service: Service) -> URL {
@@ -66,6 +88,8 @@ struct Account: Codable, Identifiable, Hashable {
         case (.microsoftWork, .calendar): return URL(string: "https://outlook.office.com/calendar/?login_hint=\(e)")!
         case (.microsoftPersonal, .mail): return URL(string: "https://outlook.live.com/mail/0/?login_hint=\(e)")!
         case (.microsoftPersonal, .calendar): return URL(string: "https://outlook.live.com/calendar/0/?login_hint=\(e)")!
+        case (.icloud, .mail): return URL(string: "https://www.icloud.com/mail/")!
+        case (.icloud, .calendar): return URL(string: "https://www.icloud.com/calendar/")!
         }
     }
 
@@ -81,6 +105,9 @@ struct Account: Codable, Identifiable, Hashable {
             return url(for: service)
         case .microsoftPersonal:
             return URL(string: "https://outlook.live.com/owa/?nlp=1&login_hint=\(e)")!
+        case .icloud:
+            // iCloud shows its own sign-in on the app page.
+            return url(for: service)
         }
     }
 
@@ -89,6 +116,7 @@ struct Account: Codable, Identifiable, Hashable {
         switch domain {
         case "", "gmail.com", "googlemail.com": return "Gmail"
         case "outlook.com", "hotmail.com", "live.com", "msn.com": return "Outlook"
+        case "icloud.com", "me.com", "mac.com": return "iCloud"
         default:
             let name = domain.split(separator: ".").first.map(String.init) ?? domain
             return name.prefix(1).uppercased() + name.dropFirst()
@@ -289,8 +317,9 @@ final class AppModel: ObservableObject {
         pane(a, target).webView.load(URLRequest(url: url))
     }
 
-    /// Tapped a push alert: open that account's Mail on that conversation.
-    func handleNotification(account email: String?, threadId: String?, kind: String?) {
+    /// Tapped a push alert: open that account's Mail, on that message where the provider allows it.
+    /// The account's own provider decides the route; the payload's `provider` is only a hint.
+    func handleNotification(account email: String?, threadId: String?, messageId: String?, kind: String?) {
         guard let email, let a = store.find(email: email) else { return }
         select(a.id)
         if kind == "reconnect" {
@@ -299,7 +328,14 @@ final class AppModel: ObservableObject {
         }
         show(.mail, for: a.id)
         let p = pane(a, .mail)
-        if let threadId { p.openThread(threadId) } else { p.reloadHome() }
+        switch a.provider {
+        case .google:
+            if let threadId { p.openThread(threadId) } else { p.reloadHome() }
+        case .microsoftWork, .microsoftPersonal:
+            if let messageId { p.openOutlookMessage(messageId) } else { p.reloadHome() }
+        case .icloud:
+            p.showHome()
+        }
     }
 }
 

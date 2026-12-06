@@ -1,6 +1,7 @@
 # Mailroom for iPhone: one-time setup
 
 Everything you do once to get the iPhone app on TestFlight with real-time Gmail alerts. About an hour.
+Outlook and iCloud alerts need a little more on the server: [`../push/SETUP-MICROSOFT-ICLOUD.md`](../push/SETUP-MICROSOFT-ICLOUD.md).
 Replace `PROJECT_ID` with your Google Cloud project id and `push.hersheyg.app` with the address you pick for the push server.
 
 What you end up with:
@@ -185,11 +186,12 @@ The build shows in TestFlight after processing (5 to 15 minutes). Encryption exp
 1. Install **TestFlight**, accept the invite, install Mailroom.
 2. Add your accounts and sign in to each one (each has its own sign-in, so work and personal never mix).
 3. **Settings > Alerts**: check the server address, type the code from `npm run pair-code`, tap **Pair**, allow notifications.
-4. Tap **Connect alerts** under each Google account and sign in to that account on Google's page.
+4. Tap **Connect alerts** under each Google or Microsoft account and sign in to that account on Google's or Microsoft's page.
+   For an iCloud account, tap **Turn on alerts**, make an app-specific password at account.apple.com (Sign-In and Security), paste it and tap **Turn on**.
 5. Send yourself a test email to that account. The alert shows the sender, the account label and the subject. Tap it to open the conversation.
 
 ## When something's off
 
 - `npx wrangler tail` shows the Worker's log (no tokens or message content is ever logged).
-- "Alerts paused" on the phone: Google revoked access (password change, or removed in Google account settings). Tap **Reconnect alerts**.
+- "Alerts paused" on the phone: Google or Microsoft revoked access (password change, or removed in account settings). Tap **Reconnect alerts**. For iCloud, the app-specific password was revoked: make a new one and tap **Enter new password**.
 - No alerts at all: check the subscription in the Cloud console (Pub/Sub > Subscriptions > mailroom-gmail-push > Metrics). 401s there mean the audience or service account in wrangler.toml doesn't match step 3.

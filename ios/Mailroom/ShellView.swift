@@ -135,7 +135,7 @@ private struct Welcome: View {
                 .foregroundStyle(.tint)
             Text("Mailroom")
                 .font(.title.bold())
-            Text("Gmail and Outlook, each account signed in on its own.")
+            Text("Gmail, Outlook and iCloud Mail, each account signed in on its own.")
                 .multilineTextAlignment(.center)
                 .foregroundStyle(.secondary)
                 .padding(.horizontal, 32)

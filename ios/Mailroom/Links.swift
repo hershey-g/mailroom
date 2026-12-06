@@ -23,10 +23,20 @@ enum Links {
         outlookHosts.contains(url.host?.lowercased() ?? "")
     }
 
+    /// Any iCloud host (www.icloud.com, setup.icloud.com...), whole labels only.
+    static func isICloud(_ url: URL) -> Bool { host(url, is: "icloud.com") }
+
     /// Which pane a provider URL belongs in, if any.
     static func service(for url: URL) -> Service? {
         guard isWeb(url) else { return nil }
         let h = url.host?.lowercased() ?? ""
+        if h == "www.icloud.com" || h == "icloud.com" {
+            // iCloud Mail and Calendar are paths on one host. Other iCloud apps (Photos, Drive) are not a pane.
+            let p = url.path.lowercased()
+            if p == "/mail" || p.hasPrefix("/mail/") { return .mail }
+            if p == "/calendar" || p.hasPrefix("/calendar/") { return .calendar }
+            return nil
+        }
         if h == "mail.google.com" { return .mail }
         if h == "calendar.google.com" { return .calendar }
         if outlookHosts.contains(h) {
@@ -35,6 +45,13 @@ enum Links {
             return .mail
         }
         return nil
+    }
+
+    /// Same, for one account. iCloud pages only count in iCloud accounts and the other way round,
+    /// so an iCloud share link in Gmail still opens in Safari, and a Gmail link in iCloud Mail does too.
+    static func service(for url: URL, provider: Provider) -> Service? {
+        guard let s = service(for: url) else { return nil }
+        return (provider == .icloud) == isICloud(url) ? s : nil
     }
 
     /// Sign-in pages for Google and Microsoft. These stay in the app.
@@ -49,11 +66,36 @@ enum Links {
         return exact.contains(h) || host(url, is: "msauth.net") || host(url, is: "msftauth.net")
     }
 
+    /// Apple's sign-in and the rest of iCloud. These stay in an iCloud pane.
+    /// The sign-in form itself is an idmsa.apple.com iframe inside www.icloud.com; frames are never redirected,
+    /// but a sign-in step that takes over the page (two-factor, password reset, account.apple.com) lands here.
+    static func isAppleAuth(_ url: URL) -> Bool {
+        let h = url.host?.lowercased() ?? ""
+        let exact: Set<String> = ["idmsa.apple.com", "appleid.apple.com", "account.apple.com", "iforgot.apple.com"]
+        return exact.contains(h) || isICloud(url)
+    }
+
+    /// Sign-in pages for this account's provider.
+    static func isAuth(_ url: URL, provider: Provider) -> Bool {
+        provider == .icloud ? isAppleAuth(url) : isAuth(url)
+    }
+
     /// Hosts that serve attachments and previews for the signed-in session.
     static func isProviderContent(_ url: URL) -> Bool {
         host(url, is: "googleusercontent.com") || host(url, is: "attachments.office.net")
             || host(url, is: "outlook.office.com")
             || host(url, is: "outlook.live.com") || host(url, is: "outlook.office365.com")
+    }
+
+    /// Same, for one account. iCloud serves attachments and Mail Drop files from icloud-content.com.
+    static func isProviderContent(_ url: URL, provider: Provider) -> Bool {
+        provider == .icloud ? host(url, is: "icloud-content.com") : isProviderContent(url)
+    }
+
+    /// A redirect hop during sign-in that isn't a page of its own (Google's and Microsoft's bounce hosts, Apple's).
+    static func isSignInHop(_ url: URL, provider: Provider) -> Bool {
+        if provider == .icloud { return host(url, is: "apple.com") || isICloud(url) }
+        return host(url, is: "google.com") || host(url, is: "microsoftonline.com")
     }
 
     static func isSafeLink(_ url: URL) -> Bool { host(url, is: "safelinks.protection.outlook.com") }
@@ -86,7 +128,7 @@ enum Links {
         guard origin.protocol == "https" else { return false }
         var c = URLComponents(); c.scheme = "https"; c.host = origin.host
         guard let u = c.url else { return false }
-        return service(for: u) != nil || isAuth(u)
+        return service(for: u) != nil || isAuth(u) || isAppleAuth(u)
     }
 
     /// The person tapped to cause this, or it came from the app's own frame.
