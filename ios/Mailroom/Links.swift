@@ -66,13 +66,35 @@ enum Links {
         return exact.contains(h) || host(url, is: "msauth.net") || host(url, is: "msftauth.net")
     }
 
-    /// Apple's sign-in and the rest of iCloud. These stay in an iCloud pane.
+    /// Apple's sign-in and the iCloud home page (shown while signing in). These stay in an iCloud pane.
     /// The sign-in form itself is an idmsa.apple.com iframe inside www.icloud.com; frames are never redirected,
     /// but a sign-in step that takes over the page (two-factor, password reset, account.apple.com) lands here.
+    /// Other iCloud pages (Drive, Photos, Notes, shared links) are not sign-in: they open in Safari.
     static func isAppleAuth(_ url: URL) -> Bool {
-        let h = url.host?.lowercased() ?? ""
+        guard url.scheme?.lowercased() == "https" else { return false }
+        let h = bareHost(url)
         let exact: Set<String> = ["idmsa.apple.com", "appleid.apple.com", "account.apple.com", "iforgot.apple.com"]
-        return exact.contains(h) || isICloud(url)
+        if exact.contains(h) { return true }
+        return (h == "www.icloud.com" || h == "icloud.com") && (url.path.isEmpty || url.path == "/")
+    }
+
+    /// Hosts that show public iCloud pages (iCloud Drive, Photos and Keynote links, the beta site) rather than
+    /// serve the signed-in Mail app.
+    static let iCloudPublicHosts: Set<String> = ["www.icloud.com", "icloud.com", "share.icloud.com", "beta.icloud.com"]
+
+    /// What iCloud Mail itself loads for the signed-in session: its service hosts (p68-mailws.icloud.com and the
+    /// like) and attachment and Mail Drop downloads (icloud-content.com). Not www.icloud.com or share links.
+    static func isICloudContent(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https" else { return false }
+        if host(url, is: "icloud-content.com") { return true }
+        return isICloud(url) && !iCloudPublicHosts.contains(bareHost(url))
+    }
+
+    /// Lowercased host without a trailing dot.
+    static func bareHost(_ url: URL) -> String {
+        var h = url.host?.lowercased() ?? ""
+        if h.hasSuffix(".") { h.removeLast() }
+        return h
     }
 
     /// Sign-in pages for this account's provider.
@@ -87,14 +109,15 @@ enum Links {
             || host(url, is: "outlook.live.com") || host(url, is: "outlook.office365.com")
     }
 
-    /// Same, for one account. iCloud serves attachments and Mail Drop files from icloud-content.com.
+    /// Same, for one account. iCloud serves attachments and Mail Drop files from its service hosts and icloud-content.com.
     static func isProviderContent(_ url: URL, provider: Provider) -> Bool {
-        provider == .icloud ? host(url, is: "icloud-content.com") : isProviderContent(url)
+        provider == .icloud ? isICloudContent(url) : isProviderContent(url)
     }
 
-    /// A redirect hop during sign-in that isn't a page of its own (Google's and Microsoft's bounce hosts, Apple's).
+    /// A redirect hop during sign-in that isn't a page of its own (Google's and Microsoft's bounce hosts, Apple's
+    /// sign-in hosts and iCloud's service hosts, never the rest of apple.com or iCloud's public pages).
     static func isSignInHop(_ url: URL, provider: Provider) -> Bool {
-        if provider == .icloud { return host(url, is: "apple.com") || isICloud(url) }
+        if provider == .icloud { return isAppleAuth(url) || isICloudContent(url) }
         return host(url, is: "google.com") || host(url, is: "microsoftonline.com")
     }
 
