@@ -138,12 +138,32 @@ final class AccountStore: ObservableObject {
 
     private let defaults = UserDefaults.standard
     @Published private(set) var accounts: [Account] = []
+    /// Saved entries this build can't read (a provider added by a newer build), kept and written back on save.
+    private var unreadable: [Any] = []
 
     private init() {
-        if let data = defaults.data(forKey: "accounts"),
-           let list = try? JSONDecoder().decode([Account].self, from: data) {
-            accounts = list
+        if let data = defaults.data(forKey: "accounts"), let list = Self.decodeAccounts(data) {
+            accounts = list.accounts
+            unreadable = list.unreadable
         }
+    }
+
+    /// The saved list, one entry at a time: an entry this build can't decode is kept aside, never a reason to
+    /// drop every account.
+    static func decodeAccounts(_ data: Data) -> (accounts: [Account], unreadable: [Any])? {
+        guard let raw = (try? JSONSerialization.jsonObject(with: data)) as? [Any] else { return nil }
+        var accounts: [Account] = []
+        var unreadable: [Any] = []
+        for item in raw {
+            if JSONSerialization.isValidJSONObject(item),
+               let d = try? JSONSerialization.data(withJSONObject: item),
+               let a = try? JSONDecoder().decode(Account.self, from: d) {
+                accounts.append(a)
+            } else {
+                unreadable.append(item)
+            }
+        }
+        return (accounts, unreadable)
     }
 
     func find(_ id: String) -> Account? { accounts.first { $0.id == id } }
@@ -152,7 +172,14 @@ final class AccountStore: ObservableObject {
     }
 
     private func save() {
-        if let data = try? JSONEncoder().encode(accounts) { defaults.set(data, forKey: "accounts") }
+        guard var data = try? JSONEncoder().encode(accounts) else { return }
+        if !unreadable.isEmpty, var list = (try? JSONSerialization.jsonObject(with: data)) as? [Any] {
+            list.append(contentsOf: unreadable)
+            if JSONSerialization.isValidJSONObject(list), let merged = try? JSONSerialization.data(withJSONObject: list) {
+                data = merged
+            }
+        }
+        defaults.set(data, forKey: "accounts")
     }
 
     @discardableResult
