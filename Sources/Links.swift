@@ -62,14 +62,27 @@ enum Links {
         return exact.contains(h) || host(url, is: "msauth.net") || host(url, is: "msftauth.net") || isAppleAuth(url)
     }
 
-    /// Apple ID sign-in (the idmsa.apple.com frame iCloud shows, two-factor, account pages), and iCloud's own
-    /// pages that aren't Mail or Calendar (its home page shows while signing in). Exact Apple hosts only,
-    /// never the rest of apple.com.
+    /// Apple ID sign-in (the idmsa.apple.com frame iCloud shows, two-factor, account pages) and the iCloud home
+    /// page, which shows while signing in. Exact Apple hosts only, never the rest of apple.com. Other iCloud
+    /// pages (Drive, Photos, Notes, shared links) are not sign-in: they open in the default browser.
     static func isAppleAuth(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https" else { return false }
         let h = url.host?.lowercased() ?? ""
         let apple: Set<String> = ["idmsa.apple.com", "appleid.apple.com", "account.apple.com", "iforgot.apple.com"]
-        if apple.contains(h) { return url.scheme?.lowercased() == "https" }
-        return isICloudHost(url) && service(for: url) == nil
+        if apple.contains(h) { return true }
+        return iCloudWebHosts.contains(h) && (url.path.isEmpty || url.path == "/")
+    }
+
+    /// Hosts that show public iCloud pages (iCloud Drive, Photos and Keynote links, the beta site) rather than
+    /// serve the signed-in Mail app.
+    static let iCloudPublicHosts: Set<String> = ["www.icloud.com", "icloud.com", "share.icloud.com", "beta.icloud.com"]
+
+    /// What iCloud Mail itself loads for the signed-in session: its service hosts (p68-mailws.icloud.com and the
+    /// like) and attachment and Mail Drop downloads (icloud-content.com). Not www.icloud.com or share links.
+    static func isICloudContent(_ url: URL) -> Bool {
+        guard url.scheme?.lowercased() == "https" else { return false }
+        if host(url, is: "icloud-content.com") { return true }
+        return isICloudHost(url) && !iCloudPublicHosts.contains(url.host?.lowercased() ?? "")
     }
 
     /// Hosts that serve attachments and previews for the signed-in session.
@@ -77,7 +90,7 @@ enum Links {
         host(url, is: "googleusercontent.com") || host(url, is: "attachments.office.net")
             || host(url, is: "outlook.office.com")
             || host(url, is: "outlook.live.com") || host(url, is: "outlook.office365.com")
-            || isICloudHost(url) || host(url, is: "icloud-content.com")
+            || isICloudContent(url)
     }
 
     /// Gmail wraps outbound links as https://www.google.com/url?q=<target>; Outlook uses safelinks. Unwrap both.

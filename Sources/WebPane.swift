@@ -87,7 +87,8 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard action.navigationType == .linkActivated, Links.isWeb(url) else { return .allow }
 
         let target = Links.unwrapRedirect(url)
-        if Links.isAuth(target) { return .allow }
+        // iCloud Mail's own attachment and download hosts load in place, like its sign-in.
+        if Links.isAuth(target) || Links.isICloudContent(target) { return .allow }
         if let s = Links.service(for: target) {
             if s == service { return .allow }
             AppModel.shared.route(target, account: account.id, service: s)
