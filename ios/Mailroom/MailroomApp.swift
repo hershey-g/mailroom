@@ -46,15 +46,16 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         [.banner, .list, .sound, .badge]
     }
 
-    /// Tapped an alert: open that account's Mail on that conversation.
+    /// Tapped an alert: open that account's Mail on that message (Gmail and Outlook) or its inbox (iCloud).
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter,
                                             didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         let account = info["account"] as? String
         let thread = info["threadId"] as? String
+        let message = info["messageId"] as? String
         let kind = info["kind"] as? String
         await MainActor.run {
-            AppModel.shared.handleNotification(account: account, threadId: thread, kind: kind)
+            AppModel.shared.handleNotification(account: account, threadId: thread, messageId: message, kind: kind)
         }
     }
 }

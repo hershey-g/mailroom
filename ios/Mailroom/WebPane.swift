@@ -89,6 +89,12 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
 
     func reloadHome() { webView.load(URLRequest(url: account.url(for: service))) }
 
+    /// Brings the pane to its start page only if it has wandered off it (iCloud updates its inbox live).
+    func showHome() {
+        let here = webView.url.flatMap { Links.service(for: $0, provider: account.provider) }
+        if here != service { reloadHome() }
+    }
+
     func close() {
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -128,11 +134,35 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
         }
     }
 
+    // MARK: Opening an Outlook message from a push
+
+    /// Outlook on the web opens a message at /mail/inbox/id/<id>. The id is Graph's (URL-safe base64);
+    /// an older-style id with / and + is turned URL-safe the way Outlook's own links do it.
+    static func outlookMessageURL(_ messageId: String, provider: Provider) -> URL? {
+        let base64url = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+        let allowed = CharacterSet(charactersIn: base64url + "=+/")
+        guard !messageId.isEmpty, messageId.count <= 512,
+              messageId.unicodeScalars.allSatisfy(allowed.contains) else { return nil }
+        let safe = messageId.replacingOccurrences(of: "/", with: "-").replacingOccurrences(of: "+", with: "_")
+        // Only the = padding is left to escape (as %3D, like Outlook's own links).
+        guard let id = safe.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: base64url)) else { return nil }
+        switch provider {
+        case .microsoftWork: return URL(string: "https://outlook.office.com/mail/inbox/id/\(id)")
+        case .microsoftPersonal: return URL(string: "https://outlook.live.com/mail/0/inbox/id/\(id)")
+        default: return nil
+        }
+    }
+
+    func openOutlookMessage(_ messageId: String) {
+        guard service == .mail, let url = Self.outlookMessageURL(messageId, provider: account.provider) else { reloadHome(); return }
+        webView.load(URLRequest(url: url))
+    }
+
     // MARK: Navigation
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         refresh.endRefreshing()
-        let onService = webView.url.flatMap(Links.service(for:)) == service
+        let onService = webView.url.flatMap { Links.service(for: $0, provider: account.provider) } == service
         if onService { sentToSignIn = false }
 
         if let hash = pendingHash, isOnGmailMobile {
@@ -173,13 +203,14 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard action.navigationType == .linkActivated, action.targetFrame?.isMainFrame != false else { return .allow }
 
         let target = Links.unwrapGoogleRedirect(url)
-        if Links.isAuth(target) { return .allow }
-        if let s = Links.service(for: target) {
+        let provider = account.provider
+        if Links.isAuth(target, provider: provider) { return .allow }
+        if let s = Links.service(for: target, provider: provider) {
             if s == service { return .allow }
             AppModel.shared.route(target, account: account.id, service: s)
             return .cancel
         }
-        if Links.isProviderContent(target) {
+        if Links.isProviderContent(target, provider: provider) {
             // An attachment or preview: open it over the mail, never in place of it.
             Popup.open(request: URLRequest(url: target), from: webView, account: account, service: service)
             return .cancel
@@ -215,11 +246,13 @@ final class WebPane: NSObject, WKNavigationDelegate, WKUIDelegate {
         guard Links.isAllowedToLeave(action) else { return nil }
         if let url = action.request.url, Links.isWeb(url) {
             let target = Links.unwrapGoogleRedirect(url)
-            if let s = Links.service(for: target), s != service {
+            let provider = account.provider
+            if let s = Links.service(for: target, provider: provider), s != service {
                 AppModel.shared.route(target, account: account.id, service: s)
                 return nil
             }
-            if Links.service(for: target) == service || Links.isAuth(target) || Links.isProviderContent(target) {
+            if Links.service(for: target, provider: provider) == service || Links.isAuth(target, provider: provider)
+                || Links.isProviderContent(target, provider: provider) {
                 return Popup.make(configuration: configuration, account: account, service: service, showNow: false).webView
             }
             Links.openExternally(url)
@@ -368,27 +401,28 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, UIAdaptivePrese
         if action.shouldPerformDownload { return .download }
         guard Links.isWeb(url), action.targetFrame?.isMainFrame != false else { return .allow }
         let target = Links.unwrapGoogleRedirect(url)
+        let provider = account.provider
 
         if controller == nil {
             // First real navigation of a hidden popup: keep provider pages here, send the rest out.
-            if let s = Links.service(for: target), s != service {
+            if let s = Links.service(for: target, provider: provider), s != service {
                 AppModel.shared.route(target, account: account.id, service: s)
                 finish(); return .cancel
             }
-            if Links.service(for: target) != nil || Links.isAuth(target) || Links.isProviderContent(target) {
+            if Links.service(for: target, provider: provider) != nil || Links.isAuth(target, provider: provider)
+                || Links.isProviderContent(target, provider: provider) {
                 return .allow   // shown once the response shows it's a page (files go to Quick Look)
             }
             // Intermediate sign-in hops only.
-            if (Links.host(target, is: "google.com") || Links.host(target, is: "microsoftonline.com"))
-                && action.navigationType != .linkActivated {
+            if Links.isSignInHop(target, provider: provider), action.navigationType != .linkActivated {
                 return .allow
             }
             Links.openExternally(url)
             finish(); return .cancel
         }
 
-        if action.navigationType == .linkActivated, Links.service(for: target) == nil,
-           !Links.isAuth(target), !Links.isProviderContent(target) {
+        if action.navigationType == .linkActivated, Links.service(for: target, provider: provider) == nil,
+           !Links.isAuth(target, provider: provider), !Links.isProviderContent(target, provider: provider) {
             Links.openExternally(url)
             return .cancel
         }
@@ -438,7 +472,9 @@ final class Popup: NSObject, WKNavigationDelegate, WKUIDelegate, UIAdaptivePrese
         guard Links.isAllowedToLeave(action) else { return nil }
         if let url = action.request.url, Links.isWeb(url) {
             let target = Links.unwrapGoogleRedirect(url)
-            if Links.service(for: target) == nil, !Links.isAuth(target), !Links.isProviderContent(target) {
+            let provider = account.provider
+            if Links.service(for: target, provider: provider) == nil, !Links.isAuth(target, provider: provider),
+               !Links.isProviderContent(target, provider: provider) {
                 Links.openExternally(url); return nil
             }
         }
