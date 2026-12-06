@@ -2,6 +2,8 @@ import SwiftUI
 import UserNotifications
 
 struct SettingsView: View {
+    /// An account to scroll to (a "reconnect" alert was tapped).
+    var focusAccount: String? = nil
     @ObservedObject private var store = AccountStore.shared
     @ObservedObject private var push = PushClient.shared
     @Environment(\.dismiss) private var dismiss
@@ -15,39 +17,46 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
-                    ForEach(store.accounts) { a in
-                        NavigationLink(value: a.id) {
-                            HStack(spacing: 12) {
-                                AccountBadge(account: a, size: 30)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(a.label)
-                                    Text(a.email).font(.caption).foregroundStyle(.secondary)
+            ScrollViewReader { proxy in
+                Form {
+                    Section {
+                        ForEach(store.accounts) { a in
+                            NavigationLink(value: a.id) {
+                                HStack(spacing: 12) {
+                                    AccountBadge(account: a, size: 30)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(a.label)
+                                        Text(a.email).font(.caption).foregroundStyle(.secondary)
+                                    }
                                 }
                             }
                         }
+                        .onMove { store.move(from: $0, to: $1) }
+                        Button {
+                            adding = true
+                        } label: {
+                            Label("Add account", systemImage: "plus")
+                        }
+                    } header: {
+                        Text("Accounts")
+                    } footer: {
+                        Text("Each account has its own sign-in. Drag to reorder (tap Edit).")
                     }
-                    .onMove { store.move(from: $0, to: $1) }
-                    Button {
-                        adding = true
-                    } label: {
-                        Label("Add account", systemImage: "plus")
+
+                    AlertsSection()
+
+                    Section {
+                        Link(destination: URL(string: "https://hersheyg.com/?ref=mailroom-ios")!) {
+                            Label("Built by Hersheyg", systemImage: "sparkles")
+                        }
+                    } footer: {
+                        Text("Mailroom \(version). Not affiliated with Google, Microsoft or Apple.")
                     }
-                } header: {
-                    Text("Accounts")
-                } footer: {
-                    Text("Each account has its own sign-in. Drag to reorder (tap Edit).")
                 }
-
-                AlertsSection()
-
-                Section {
-                    Link(destination: URL(string: "https://hersheyg.com/?ref=mailroom-ios")!) {
-                        Label("Built by Hersheyg", systemImage: "sparkles")
-                    }
-                } footer: {
-                    Text("Mailroom \(version). Not affiliated with Google, Microsoft or Apple.")
+                .task {
+                    guard let id = focusAccount else { return }
+                    try? await Task.sleep(for: .milliseconds(400))
+                    withAnimation { proxy.scrollTo(AccountAlertRow.rowID(id), anchor: .center) }
                 }
             }
             .navigationTitle("Settings")
@@ -174,8 +183,11 @@ private struct AccountAlertRow: View {
             }
         }
         .padding(.vertical, 2)
+        .id(Self.rowID(account.id))
         .sheet(isPresented: $askPassword) { ICloudAlertsSheet(account: account) }
     }
+
+    static func rowID(_ accountID: String) -> String { "alerts-" + accountID }
 
     private var statusText: String {
         switch push.status(for: account) {

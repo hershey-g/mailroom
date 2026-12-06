@@ -8,6 +8,7 @@ struct ShellView: View {
     @ObservedObject private var model = AppModel.shared
     @ObservedObject private var store = AccountStore.shared
     @State private var showSettings = false
+    @State private var settingsFocus: String?
     @State private var adding = false
 
     var body: some View {
@@ -23,9 +24,12 @@ struct ShellView: View {
             }
         }
         .ignoresSafeArea(.keyboard, edges: .bottom)
-        .sheet(isPresented: $showSettings) { SettingsView() }
+        .sheet(isPresented: $showSettings, onDismiss: { settingsFocus = nil }) { SettingsView(focusAccount: settingsFocus) }
         .sheet(isPresented: $adding) { AddAccountView() }
-        .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { _ in showSettings = true }
+        .onReceive(NotificationCenter.default.publisher(for: .openSettings)) { note in
+            settingsFocus = note.object as? String
+            showSettings = true
+        }
     }
 }
 

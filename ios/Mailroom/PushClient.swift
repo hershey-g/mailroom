@@ -238,13 +238,21 @@ final class PushClient: ObservableObject {
         busy = true
         defer { busy = false }
         do {
-            struct Body: Encodable { let email: String; let password: String }
-            let body = try JSONEncoder().encode(Body(email: account.email, password: password))
+            struct Body: Encodable { let email: String; let password: String; let label: String }
+            let body = try JSONEncoder().encode(Body(email: account.email, password: password, label: account.label))
             try await callNoContent("POST", "/v1/icloud", body: body)
             await sync()
             return .on
         } catch PushError.server(400, "login_failed") {
             return .wrongPassword
+        } catch PushError.server(400, "bad_password") {
+            return .failed("Check the password and try again.")
+        } catch PushError.server(400, "bad_email") {
+            return .failed("The push server didn't accept \(account.email).")
+        } catch PushError.server(429, _) {
+            return .failed("Too many tries. Wait a bit and try again.")
+        } catch PushError.server(_, "icloud_unreachable") {
+            return .failed("Couldn't reach iCloud. Try again.")
         } catch {
             return .failed(Self.describe(error))
         }
@@ -335,6 +343,8 @@ final class PushClient: ObservableObject {
         case "denied": return "\(co) access wasn't allowed, so alerts are off for \(email)."
         case "scope": return "Allow mail access on \(co)'s page, or alerts can't work."
         case "no_refresh_token": return "\(co) didn't give lasting access. Try Connect alerts again."
+        case "no_code": return "Sign-in didn't finish. Try Connect alerts again."
+        case "unknown_device": return "This iPhone isn't paired any more. Pair it again, then connect alerts."
         default: return "Connecting \(email) didn't finish. Try again."
         }
     }

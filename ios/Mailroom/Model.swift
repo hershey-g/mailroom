@@ -323,7 +323,8 @@ final class AppModel: ObservableObject {
         guard let email, let a = store.find(email: email) else { return }
         select(a.id)
         if kind == "reconnect" {
-            NotificationCenter.default.post(name: .openSettings, object: nil)
+            // Settings, scrolled to this account's alerts row.
+            NotificationCenter.default.post(name: .openSettings, object: a.id)
             return
         }
         show(.mail, for: a.id)
