@@ -108,8 +108,8 @@ describe("POST /v1/devices", () => {
     expect(r.status).toBe(200);
     const body = (await r.json()) as { accounts: { email: string; status: string }[]; badge: number };
     expect(body.accounts).toEqual([
-      { email: "work@example.com", connected: false, status: "not_connected" },
-      { email: "me@gmail.com", connected: false, status: "not_connected" },
+      { email: "work@example.com", connected: false, status: "not_connected", provider: "google" },
+      { email: "me@gmail.com", connected: false, status: "not_connected", provider: "google" },
     ]);
     expect(body.badge).toBe(0);
     const d = await env.DB.prepare("SELECT apns_token, apns_env FROM devices WHERE id = ?").bind(deviceId).first();

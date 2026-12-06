@@ -1,11 +1,10 @@
 import type { Env } from "./env";
 import { fromB64, fromUtf8 } from "./crypto";
 import { advanceHistory, getAccount, setUnread, tokenFor } from "./accounts";
-import { candidatesFromHistory, alertPayload, isPrimaryUnreadInbox, senderName, summaryPayload, type Candidate } from "./filter";
-import { GoogleError, historySince, messageMeta, primaryUnread, type MessageMeta } from "./gmail";
+import { candidatesFromHistory, isPrimaryUnreadInbox, senderName } from "./filter";
+import { GoogleError, historySince, messageMeta, primaryUnread } from "./gmail";
 import { HttpError, isEmail, normEmail } from "./http";
-import { badgeFor } from "./devices";
-import { push, refreshBadges, setDeviceBadge, targetsFor } from "./notify";
+import { claim, deliver, refreshBadges, unseen, type NewMail } from "./notify";
 
 export interface GmailNotification {
   emailAddress: string;
@@ -27,8 +26,6 @@ export function decodePushBody(body: unknown): GmailNotification {
   return { emailAddress: normEmail(parsed.emailAddress), historyId };
 }
 
-/** Most alerts sent one by one per notification; more than this becomes one summary. */
-const MAX_SINGLE = 3;
 /** Most messages looked at per notification (newest first). */
 const MAX_LOOK = 20;
 
@@ -41,7 +38,7 @@ export interface ProcessResult {
 
 export async function processNotification(env: Env, n: GmailNotification, now = Date.now()): Promise<ProcessResult> {
   const acct = await getAccount(env, n.emailAddress);
-  if (!acct || acct.status !== "ok") return { alerted: 0, checked: 0, unread: null };
+  if (!acct || acct.status !== "ok" || acct.provider !== "google") return { alerted: 0, checked: 0, unread: null };
   const token = await tokenFor(env, acct, now);
   if (!token) return { alerted: 0, checked: 0, unread: null };
 
@@ -66,12 +63,12 @@ export async function processNotification(env: Env, n: GmailNotification, now = 
   }
 
   let candidates = candidatesFromHistory(history.history).slice(-MAX_LOOK);
-  candidates = await unseen(env, acct.email, candidates);
+  candidates = await unseen(env, acct.email, candidates.map((c) => ({ ...c, key: c.id })));
 
-  const fresh: MessageMeta[] = [];
+  const fresh: NewMail[] = [];
   for (const c of candidates) {
     const m = await messageMeta(token, c.id);
-    if (m && isPrimaryUnreadInbox(m.labelIds)) fresh.push(m);
+    if (m && isPrimaryUnreadInbox(m.labelIds)) fresh.push({ key: m.id, sender: senderName(m.from), subject: m.subject, threadId: m.threadId, messageId: m.id });
   }
   const claimed = await claim(env, acct.email, fresh, now);
 
@@ -79,53 +76,7 @@ export async function processNotification(env: Env, n: GmailNotification, now = 
   const unread = await primaryUnread(token);
   await setUnread(env, acct.email, unread);
 
-  if (!claimed.length) {
-    await refreshBadges(env, acct.email, now);
-    return { alerted: 0, checked: candidates.length, unread };
-  }
-
-  for (const t of await targetsFor(env, acct.email)) {
-    const badge = await badgeFor(env, t.id);
-    if (!t.alerts) {
-      if (badge !== t.badge && (await push(env, t, { payload: { aps: { badge } }, pushType: "alert", priority: 5 }, now))) await setDeviceBadge(env, t.id, badge);
-      continue;
-    }
-    let ok = false;
-    if (claimed.length > MAX_SINGLE) {
-      ok = await push(env, t, { payload: summaryPayload(acct.email, t.label, claimed.length, badge), pushType: "alert", priority: 10 }, now);
-    } else {
-      for (const m of claimed) {
-        const payload = alertPayload({
-          email: acct.email,
-          label: t.label,
-          sender: senderName(m.from),
-          subject: m.subject,
-          threadId: m.threadId,
-          messageId: m.id,
-          badge,
-        });
-        ok = (await push(env, t, { payload, pushType: "alert", priority: 10, collapseId: m.id }, now)) || ok;
-      }
-    }
-    if (ok) await setDeviceBadge(env, t.id, badge);
-  }
+  await deliver(env, acct.email, "google", claimed, now);
   return { alerted: claimed.length, checked: candidates.length, unread };
 }
 
-async function unseen(env: Env, email: string, list: Candidate[]): Promise<Candidate[]> {
-  if (!list.length) return list;
-  const rows = await env.DB.prepare("SELECT message_id FROM seen WHERE email = ? AND message_id IN (SELECT value FROM json_each(?))")
-    .bind(email, JSON.stringify(list.map((c) => c.id)))
-    .all<{ message_id: string }>();
-  const done = new Set((rows.results ?? []).map((r) => r.message_id));
-  return list.filter((c) => !done.has(c.id));
-}
-
-/** INSERT OR IGNORE per message: only the request that inserts the row sends the alert. */
-async function claim(env: Env, email: string, list: MessageMeta[], now: number): Promise<MessageMeta[]> {
-  if (!list.length) return list;
-  const results = await env.DB.batch(
-    list.map((m) => env.DB.prepare("INSERT OR IGNORE INTO seen (email, message_id, at) VALUES (?, ?, ?)").bind(email, m.id, now)),
-  );
-  return list.filter((_, i) => (results[i]?.meta.changes ?? 0) > 0);
-}

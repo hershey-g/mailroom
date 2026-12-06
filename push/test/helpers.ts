@@ -24,6 +24,8 @@ export async function makeEnv(overrides: Partial<Env> = {}): Promise<Env & { DB:
     GOOGLE_CLIENT_SECRET: "client-secret",
     APNS_KEY_P8: pem,
     APNS_KEY_ID: "ABC123DEFG",
+    MS_CLIENT_ID: "ms-client-id",
+    MS_CLIENT_SECRET: "ms-client-secret",
     ...overrides,
   } as Env & { DB: FakeD1 };
 }

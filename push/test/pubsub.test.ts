@@ -108,6 +108,7 @@ describe("processNotification", () => {
     expect(s.pushes[0]!.body).toEqual({
       aps: { alert: { title: "Jane Doe", subtitle: "Work", body: "Lunch?" }, badge: 4, sound: "default", "thread-id": EMAIL, "mutable-content": 1 },
       account: EMAIL,
+      provider: "google",
       threadId: "fbb0001",
       messageId: "bb0001",
     });

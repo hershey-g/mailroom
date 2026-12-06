@@ -1,4 +1,5 @@
 // Which new messages get an alert. "Primary only": unread, in the inbox, in the Primary category.
+import type { Provider } from "./env";
 
 export interface HistoryMessage {
   id: string;
@@ -78,14 +79,17 @@ export interface AlertInput {
   label: string;
   sender: string;
   subject: string;
-  threadId: string;
-  messageId: string;
+  /** Gmail thread id, or the Outlook conversation id. */
+  threadId?: string;
+  /** Gmail message id, or the Graph message id (the app opens it in Outlook on the web). */
+  messageId?: string;
   badge: number;
+  provider: Provider;
 }
 
 /** title = sender, subtitle = account label, body = subject, grouped per account. */
 export function alertPayload(a: AlertInput): Record<string, unknown> {
-  return {
+  const out: Record<string, unknown> = {
     aps: {
       alert: {
         title: clip(a.sender, 80),
@@ -98,21 +102,27 @@ export function alertPayload(a: AlertInput): Record<string, unknown> {
       "mutable-content": 1,
     },
     account: a.email,
-    threadId: a.threadId,
-    messageId: a.messageId,
+    provider: a.provider,
   };
+  if (a.threadId) out.threadId = a.threadId;
+  if (a.messageId) out.messageId = a.messageId;
+  return out;
 }
 
+/** What each provider's "important mail only" view is called, for the burst summary. */
+export const IMPORTANT_VIEW: Record<Provider, string> = { google: "Primary", microsoft: "Focused", icloud: "Inbox" };
+
 /** Several at once: one summary instead of a burst. */
-export function summaryPayload(email: string, label: string, count: number, badge: number): Record<string, unknown> {
+export function summaryPayload(email: string, label: string, count: number, badge: number, provider: Provider = "google"): Record<string, unknown> {
   return {
     aps: {
-      alert: { title: clip(label || email, 60), body: `${count} new emails in Primary` },
+      alert: { title: clip(label || email, 60), body: `${count} new emails in ${IMPORTANT_VIEW[provider]}` },
       badge,
       sound: "default",
       "thread-id": email,
     },
     account: email,
+    provider,
   };
 }
 
