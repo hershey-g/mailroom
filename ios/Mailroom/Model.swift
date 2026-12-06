@@ -67,6 +67,9 @@ struct Account: Codable, Identifiable, Hashable {
     var storeID: UUID
     /// Push alerts for this account (the push server watches Gmail, Outlook and iCloud mailboxes).
     var alerts: Bool
+    /// iCloud only, optional: the sign-in name sent with the app-specific password when the iCloud address is on
+    /// the person's own domain (their Apple Account email). Not a secret; kept so the next try fills it in.
+    var icloudUser: String?
 
     init(id: String = UUID().uuidString, label: String, email: String, provider: Provider,
          storeID: UUID = UUID(), alerts: Bool = true) {

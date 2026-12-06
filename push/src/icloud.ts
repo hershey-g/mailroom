@@ -24,14 +24,29 @@ export interface IcloudDeps {
 
 const APPLE_DOMAINS = new Set(["icloud.com", "me.com", "mac.com"]);
 
-/** IMAP user names to try, in order. Same as the Mac app (ICloudMail.userNames): the full address, then for an
- *  @icloud.com, @me.com or @mac.com address the name part, which some accounts need. The one that worked last
- *  goes first, so a working account never spends a refused LOGIN every minute. */
-export function imapUsers(email: string, last?: string | null): string[] {
+/** An iCloud sign-in name the person typed: for an iCloud address on their own domain, Apple's mail server wants the
+ *  Apple Account address instead. Printable ASCII without spaces or quotes, so it can never break out of the
+ *  quoted LOGIN argument, at most 254 characters, and a full address. */
+export function isSignInName(s: unknown): s is string {
+  return typeof s === "string" && s.length <= 254 && /^[\x21-\x7e]+$/.test(s) && !/["'\\]/.test(s) && s.includes("@");
+}
+
+/** IMAP user names to try, in order. Same as the Mac app (ICloudMail.userNames). With a sign-in name the person
+ *  gave: that name, then the full address, nothing else. Otherwise the full address, then for an @icloud.com,
+ *  @me.com or @mac.com address the name part, which some accounts need. Names are never made up from a custom
+ *  domain. The one that worked last goes first, so a working account never spends a refused LOGIN every minute;
+ *  it is used even when not in the list only if it is a full address (a sign-in name that worked before). */
+export function imapUsers(email: string, last?: string | null, signInName?: string | null): string[] {
   const at = email.indexOf("@");
-  const users = [email];
-  if (at > 0 && APPLE_DOMAINS.has(email.slice(at + 1).toLowerCase())) users.push(email.slice(0, at));
-  return last && users.includes(last) ? [last, ...users.filter((u) => u !== last)] : users;
+  let users: string[];
+  if (signInName && signInName.toLowerCase() !== email.toLowerCase()) {
+    users = [signInName, email];
+  } else {
+    users = [email];
+    if (at > 0 && APPLE_DOMAINS.has(email.slice(at + 1).toLowerCase())) users.push(email.slice(0, at));
+  }
+  if (!last || (!users.includes(last) && !isSignInName(last))) return users;
+  return [last, ...users.filter((u) => u !== last)];
 }
 
 /** Tries each user name with the password and returns the one that worked. A refusal only counts as a login
@@ -50,21 +65,23 @@ export async function signIn(c: ImapClient, users: string[], password: string): 
 }
 
 /** Signs in, reads the inbox counters, signs out. */
-async function check(email: string, password: string, deps: IcloudDeps): Promise<{ st: MailboxStatus; user: string }> {
+async function check(email: string, signInName: string | null, password: string, deps: IcloudDeps): Promise<{ st: MailboxStatus; user: string }> {
   const c = await ImapClient.open(deps.address ?? ICLOUD_IMAP, { timeoutMs: deps.timeoutMs });
   try {
-    const user = await signIn(c, imapUsers(email), password);
+    const user = await signIn(c, imapUsers(email, null, signInName), password);
     return { st: await c.status("INBOX"), user };
   } finally {
     await c.logout();
   }
 }
 
-/** POST /v1/icloud { email, password }: checks the app-specific password and records today's inbox as the baseline. */
+/** POST /v1/icloud { email, password, username? }: checks the app-specific password and records today's inbox as the
+ *  baseline. `username` is the optional sign-in name for an iCloud address on a custom domain; it is tried first and
+ *  the name that worked is kept in imap_user for the cron. Neither it nor the password is ever logged. */
 export async function icloudConnect(
   env: Env,
   deviceId: string,
-  body: { email?: unknown; password?: unknown; label?: unknown },
+  body: { email?: unknown; password?: unknown; label?: unknown; username?: unknown },
   now = Date.now(),
   deps: IcloudDeps = {},
 ): Promise<void> {
@@ -72,6 +89,9 @@ export async function icloudConnect(
   // App-specific passwords look like abcd-efgh-ijkl-mnop. Spaces are dropped in case it was typed in groups; control characters are refused.
   const password = typeof body.password === "string" ? body.password.replace(/ +/g, "") : "";
   if (!/^[\x21-\x7e]{1,64}$/.test(password)) throw new HttpError(400, "bad_password");
+  // Optional. Missing, null or "" means none; anything else must be a clean full address.
+  const username = body.username === undefined || body.username === null || body.username === "" ? null : body.username;
+  if (username !== null && !isSignInName(username)) throw new HttpError(400, "bad_username");
   const email = normEmail(body.email);
 
   const bucket = `icloud-fail:${deviceId}`;
@@ -80,7 +100,7 @@ export async function icloudConnect(
   let st: MailboxStatus;
   let user: string;
   try {
-    ({ st, user } = await check(email, password, deps));
+    ({ st, user } = await check(email, username, password, deps));
   } catch (e) {
     if (e instanceof ImapLoginFailed) {
       await bump(env, bucket, HOUR, now);

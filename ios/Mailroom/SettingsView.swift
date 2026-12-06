@@ -212,16 +212,28 @@ private struct AccountAlertRow: View {
 /// The password goes to the server once and is never kept on the phone.
 struct ICloudAlertsSheet: View {
     let account: Account
+    private static let badName = "Use the full Apple Account email as the sign-in name, like name@icloud.com"
     @ObservedObject private var push = PushClient.shared
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var password = ""
+    @State private var signInName: String
     @State private var error: String?
     @FocusState private var focused: Bool
 
     private static let manageURL = URL(string: "https://account.apple.com/account/manage")!
 
+    init(account: Account) {
+        self.account = account
+        _signInName = State(initialValue: account.icloudUser ?? "")
+    }
+
     private var trimmed: String { password.trimmingCharacters(in: .whitespacesAndNewlines) }
+    /// The sign-in name to send: nil when empty or the same as the address.
+    private var name: String? {
+        let n = signInName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return n.isEmpty || n.caseInsensitiveCompare(account.email) == .orderedSame ? nil : n
+    }
 
     var body: some View {
         NavigationStack {
@@ -252,6 +264,15 @@ struct ICloudAlertsSheet: View {
                     }
                 }
                 Section {
+                    TextField("Sign-in name", text: $signInName, prompt: Text("Sign-in name (optional)"))
+                        .textContentType(.username)
+                        .keyboardType(.emailAddress)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } footer: {
+                    Text("Only if your iCloud address uses your own domain. Enter your Apple Account email.")
+                }
+                Section {
                     Button(action: send) {
                         HStack {
                             Text("Turn on")
@@ -276,12 +297,24 @@ struct ICloudAlertsSheet: View {
     private func send() {
         let secret = trimmed
         guard !secret.isEmpty, !push.busy else { return }
+        let user = name
+        if let user, !PushClient.isValidSignInName(user) {
+            error = Self.badName   // checked before the password is cleared, so nothing needs retyping
+            return
+        }
         password = ""   // cleared as soon as it's sent, whatever the answer
         error = nil
         Task {
-            switch await push.turnOnICloud(account, password: secret) {
-            case .on: dismiss()
+            switch await push.turnOnICloud(account, password: secret, signInName: user) {
+            case .on:
+                // Kept with the account (not a secret) so the next try fills it in.
+                if var a = AccountStore.shared.find(account.id), a.icloudUser != user {
+                    a.icloudUser = user
+                    AccountStore.shared.update(a)
+                }
+                dismiss()
             case .wrongPassword: error = "That password didn't work"; focused = true
+            case .badSignInName: error = Self.badName
             case .failed(let m): error = m
             }
         }

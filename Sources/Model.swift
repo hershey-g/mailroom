@@ -109,6 +109,9 @@ struct Account: Codable, Identifiable, Hashable {
     var storeID: UUID
     var alerts: AlertMode
     var provider: Provider
+    /// iCloud only, optional: the Apple mail server sign-in name when the iCloud address is on the person's own
+    /// domain (their Apple Account address). Not a secret; nil means try the address itself.
+    var icloudUser: String?
 
     init(id: String = UUID().uuidString, label: String, email: String, provider: Provider,
          storeID: UUID = UUID(), alerts: AlertMode? = nil) {
@@ -126,6 +129,7 @@ struct Account: Codable, Identifiable, Hashable {
         // aside instead of losing the whole list. An unknown alert mode just falls back to the default.
         provider = try c.decodeIfPresent(Provider.self, forKey: .provider) ?? .google
         alerts = (try? c.decodeIfPresent(AlertMode.self, forKey: .alerts)) ?? .primary
+        icloudUser = try? c.decodeIfPresent(String.self, forKey: .icloudUser)
     }
 
     func url(for service: Service) -> URL {
