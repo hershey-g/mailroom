@@ -217,6 +217,10 @@ final class MeetingReminders {
         }
         let accounts = AppModel.shared.accounts
         for a in accounts {
+            // iCloud calendars aren't covered yet: icloud.com has no calendar API the page exposes that we read,
+            // and CalDAV would need its own client. The iCloud calendar pane itself works; it just gets no
+            // reminders from this app. Skipped here so nothing else changes for the other accounts.
+            guard a.provider != .icloud else { status[a.id] = "iCloud: reminders not supported"; continue }
             guard let pane = AppModel.shared.pane(a.id, .calendar) else { status[a.id] = "no calendar"; continue }
             let onCalendar = a.provider == .google ? pane.webView.url?.host == "calendar.google.com"
                                                    : pane.webView.url.map(Links.isOutlookHost) == true

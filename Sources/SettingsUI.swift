@@ -77,11 +77,14 @@ struct AccountsSettings: View {
             get: { removing != nil }, set: { if !$0 { removing = nil } }
         )) {
             Button("Remove Account", role: .destructive) {
-                if let a = removing { store.remove(a.id) }
+                if let a = removing {
+                    store.remove(a.id)   // also deletes an iCloud account's saved password
+                    ICloudStatus.shared.clear(a.id)
+                }
                 removing = nil
             }
         } message: {
-            Text("This signs it out on this Mac. Nothing changes in your \(removing?.provider.isMicrosoft == true ? "Microsoft" : "Google") account.")
+            Text("This signs it out on this Mac. Nothing changes in your \(removing?.provider.company ?? "Google") account.")
         }
     }
 
@@ -104,6 +107,15 @@ struct AccountRow: View {
     }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            row
+            if account.provider == .icloud && AppRole.current == .mail {
+                ICloudPasswordRow(account: account)
+            }
+        }
+    }
+
+    private var row: some View {
         HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 TextField("Label", text: $label)
@@ -120,7 +132,7 @@ struct AccountRow: View {
             Spacer()
             if AppRole.current == .mail {
                 Picker("Alerts", selection: Binding(
-                    get: { account.provider.isMicrosoft && account.alerts == .important ? .primary : account.alerts },
+                    get: { account.alerts.effective(for: account.provider) },
                     set: { var a = account; a.alerts = $0; AccountStore.shared.update(a) }
                 )) {
                     ForEach(AlertMode.options(for: account.provider)) { Text($0.title(for: account.provider)).tag($0) }
@@ -145,6 +157,83 @@ struct AccountRow: View {
     }
 }
 
+/// iCloud has no feed the app can read, so unread counts, alerts and sign-in codes use IMAP with an
+/// Apple app-specific password. It's checked before it's saved, then kept in the Keychain.
+struct ICloudPasswordRow: View {
+    let account: Account
+    @ObservedObject private var status = ICloudStatus.shared
+    @State private var password = ""
+    @State private var checking = false
+    @State private var result: (text: String, ok: Bool)?
+    @State private var saved = false
+
+    static let manageURL = URL(string: "https://account.apple.com/account/manage")!
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                SecureField("App-specific password", text: $password,
+                            prompt: Text(saved ? "Saved. Paste a new one to replace it." : "xxxx-xxxx-xxxx-xxxx"))
+                    .onSubmit(save)
+                Button(checking ? "Checking…" : "Save", action: save)
+                    .disabled(checking || password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            Text("Lets the app count unread mail and alert you. Make one at account.apple.com, under Sign-In and Security.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Open account.apple.com") { NSWorkspace.shared.open(Self.manageURL) }
+                    .buttonStyle(.link)
+                    .font(.caption)
+                Spacer()
+                if let line = statusLine {
+                    Text(line.text).font(.caption).foregroundStyle(line.ok ? Color.secondary : Color.red)
+                }
+            }
+        }
+        .onAppear { saved = ICloudKeychain.exists(account.id) }
+        .onChange(of: status.states[account.id]) { _, _ in if !checking { result = nil } }
+    }
+
+    private var statusLine: (text: String, ok: Bool)? {
+        if let result { return result }
+        switch status.states[account.id] {
+        case .needsPassword?: return ("That password didn't work", false)
+        case .offline?: return ("Can't reach iCloud right now", false)
+        case .ok?: return ("Saved", true)
+        case .noPassword?, nil: return saved ? ("Saved", true) : nil
+        }
+    }
+
+    private func save() {
+        let pw = password.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !pw.isEmpty, !checking else { return }
+        checking = true
+        result = nil
+        let a = account
+        Task { @MainActor in
+            let check = await ICloudMail.checkLogin(users: ICloudMail.userNames(for: a.email), password: pw)
+            checking = false
+            switch check {
+            case .failure(.rejected):
+                result = ("That password didn't work", false)
+                return
+            case .success:
+                result = ("Saved", true)
+            case .failure(.unreachable):
+                result = ("Saved. Couldn't check it right now.", true)
+            }
+            guard ICloudKeychain.save(pw, accountID: a.id, label: "\(AppRole.current.name) iCloud Mail (\(a.email.lowercased()))") else {
+                result = ("Couldn't save it to the Keychain", false)
+                return
+            }
+            password = ""
+            saved = true
+            NotificationCenter.default.post(name: ICloudStatus.passwordSaved, object: a.id)
+        }
+    }
+}
+
 struct RemindersSettings: View {
     @AppStorage("reminderLead") private var lead = 5
     @AppStorage("reminderAtStart") private var atStart = true
@@ -162,7 +251,8 @@ struct RemindersSettings: View {
             } header: {
                 Text("Meeting reminders")
             } footer: {
-                Text("Covers meetings on every account signed in here, skipping all-day events and ones you declined. Meetings with a Zoom, Teams or Meet link get a Join button.")
+                Text("Covers meetings on every account signed in here, skipping all-day events and ones you declined. Meetings with a Zoom, Teams or Meet link get a Join button."
+                     + (AccountStore.shared.accounts.contains { $0.provider == .icloud } ? " iCloud calendars aren't covered yet." : ""))
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -248,7 +338,7 @@ struct GeneralSettings: View {
                 Link("About this app", destination: projectPage)
                 Link("Source code on GitHub", destination: sourcePage)
             } footer: {
-                Text("Free and open source. Not affiliated with Google or Microsoft. Gmail, Google Calendar and Outlook are trademarks of their owners.")
+                Text("Free and open source. Not affiliated with Google, Microsoft or Apple. Gmail, Google Calendar, Outlook and iCloud are trademarks of their owners.")
                     .font(.caption).foregroundStyle(.secondary)
             }
         }
@@ -307,7 +397,7 @@ struct AddAccountView: View {
                 .frame(width: 104, height: 104)
             Text("Add your email account")
                 .font(.title2.weight(.semibold))
-            Text("Gmail or Outlook. Sign-in goes straight to Google or Microsoft. Add more accounts any time in Settings.")
+            Text("Gmail, Outlook or iCloud Mail. Sign-in goes straight to Google, Microsoft or Apple. Add more accounts any time in Settings.")
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 340)

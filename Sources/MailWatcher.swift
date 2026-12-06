@@ -35,6 +35,7 @@ enum AtomFeed {
 
 /// Watches one account's mail with that account's own signed-in session.
 /// Gmail: the Atom feed. Outlook: the Outlook module (cached token, then page fallbacks).
+/// iCloud: IMAP with the app-specific password from Settings (ICloudMail.swift), no web session needed.
 /// Drives the unread badge and the new-mail alerts (Important/Focused only, all, or off, per account).
 @MainActor
 final class MailWatcher {
@@ -47,6 +48,8 @@ final class MailWatcher {
     private let primaryPath = "/mail/u/0/feed/atom/%5Esmartlabel_personal"   // the Primary tab
     /// Outlook only: whether the message list route works. When it doesn't, Outlook's own web notifications stand in.
     private(set) var outlookListWorks = false
+    private lazy var icloud = ICloudPoller(accountID: accountID)
+    private var observers: [NSObjectProtocol] = []
 
     init(pane: WebPane) {
         self.pane = pane
@@ -66,15 +69,27 @@ final class MailWatcher {
             if self.pane.account.provider == .google, let n = Self.inboxCount(fromTitle: self.pane.webView.title) {
                 AppModel.shared.setUnread(n, for: self.accountID)
             }
-            if Date().timeIntervalSince(self.lastPoll) > 4 { self.trigger() }
+            // iCloud polls a mail server, so page changes (reading mail there) refresh it less eagerly.
+            let gap: TimeInterval = self.pane.account.provider == .icloud ? 10 : 4
+            if Date().timeIntervalSince(self.lastPoll) > gap { self.trigger() }
         }
-        DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.trigger() }
+        observers.append(NotificationCenter.default.addObserver(forName: ICloudStatus.passwordSaved, object: nil,
+                                                                queue: .main) { [weak self] n in
+            MainActor.assumeIsolated {
+                guard let self, (n.object as? String) == self.accountID else { return }
+                self.icloud.passwordChanged()
+                self.trigger()
+            }
+        })
+        DispatchQueue.main.asyncAfter(deadline: .now() + (pane.account.provider == .icloud ? 2 : 8)) { [weak self] in self?.trigger() }
     }
 
     func stop() {
         timer?.invalidate()
         timer = nil
         pane.onTitleChange = nil
+        for o in observers { NotificationCenter.default.removeObserver(o) }
+        observers.removeAll()
     }
 
     func trigger() { Task { await poll() } }
@@ -113,16 +128,26 @@ final class MailWatcher {
     func poll() async {
         guard !polling, let account else { return }
         let host = pane.webView.url?.host ?? ""
-        let signedIn = account.provider == .google ? host == "mail.google.com" : pane.webView.url.map(Links.isOutlookHost) == true
+        let signedIn: Bool
+        switch account.provider {
+        case .google: signedIn = host == "mail.google.com"
+        case .microsoftWork, .microsoftPersonal: signedIn = pane.webView.url.map(Links.isOutlookHost) == true
+        case .icloud: signedIn = true   // IMAP, not the web session
+        }
         guard signedIn else { return }
         polling = true
         lastPoll = Date()
         defer { polling = false }
 
-        let mode = account.alerts
+        let mode = account.alerts.effective(for: account.provider)
         var items: [Item]?
         var codeIDs = Set<String>()
-        if account.provider == .google {
+        if account.provider == .icloud {
+            // New unread messages since the last poll (none on the first one), or nil when it couldn't poll.
+            guard let fresh = await icloud.poll(email: account.email) else { return }
+            codeIDs = scanForCodes(fresh, account: account)
+            if mode != .off { items = fresh }
+        } else if account.provider == .google {
             // Badge: unread in the Primary tab only (Gmail's "^smartlabel_personal" label).
             let primary = await fetch(primaryPath).flatMap(AtomFeed.parse)
             // Gmail's own "Inbox (15)" title counts unread Primary conversations in the inbox (or the whole
@@ -212,6 +237,7 @@ final class MailWatcher {
         if entries.count > 4 {
             let c = UNMutableNotificationContent()
             let what = account.provider.isMicrosoft ? (mode.isFiltered ? "focused" : "new")
+                : account.provider == .icloud ? "new"
                 : (mode == .important ? "important" : "new")
             c.title = "\(entries.count) \(what) emails\(tag)"
             c.body = Array(Set(entries.map(\.sender))).prefix(5).joined(separator: ", ")
@@ -230,6 +256,73 @@ final class MailWatcher {
             c.threadIdentifier = account.id
             c.userInfo = ["account": account.id, "message": e.messageID ?? "", "link": e.link?.absoluteString ?? ""]
             center.add(UNNotificationRequest(identifier: "\(account.id)-\(e.id)", content: c, trigger: nil))
+        }
+    }
+}
+
+/// One iCloud account's IMAP polling: where it left off, and backing off when it can't get in.
+/// A refused password is not tried again until it changes or 30 minutes pass, so a revoked password
+/// never turns into a stream of failed logins. Network trouble backs off from 20 seconds to 10 minutes.
+@MainActor
+final class ICloudPoller {
+    let accountID: String
+    private var nextAttempt = Date.distantPast
+    private var failures = 0
+    private var rejectedPassword: Int?          // hash of the password that was refused (never the password)
+    private var user: String?                   // the user name form that worked last
+
+    init(accountID: String) { self.accountID = accountID }
+
+    private var baselineKey: String { "icloudBaseline.\(accountID)" }
+
+    private var baseline: ICloudMail.Baseline? {
+        get { UserDefaults.standard.data(forKey: baselineKey).flatMap { try? JSONDecoder().decode(ICloudMail.Baseline.self, from: $0) } }
+        set { UserDefaults.standard.set(newValue.flatMap { try? JSONEncoder().encode($0) }, forKey: baselineKey) }
+    }
+
+    func passwordChanged() {
+        rejectedPassword = nil
+        failures = 0
+        nextAttempt = .distantPast
+    }
+
+    func poll(email: String) async -> [MailWatcher.Item]? {
+        guard let password = ICloudKeychain.password(accountID), !password.isEmpty else {
+            ICloudStatus.shared.set(.noPassword, for: accountID)
+            return nil
+        }
+        let hash = password.hashValue
+        if hash != rejectedPassword, rejectedPassword != nil { passwordChanged() }   // saved a new one elsewhere
+        guard Date() >= nextAttempt else { return nil }
+
+        var users = ICloudMail.userNames(for: email)
+        if let user, let i = users.firstIndex(of: user) { users.insert(users.remove(at: i), at: 0) }
+        let since = baseline
+        do {
+            let r = try await ICloudMail.poll(users: users, password: password, since: since)
+            user = r.user
+            failures = 0
+            rejectedPassword = nil
+            nextAttempt = .distantPast
+            ICloudStatus.shared.set(.ok, for: accountID)
+            AppModel.shared.setUnread(r.unseen, for: accountID)
+            baseline = r.baseline
+            // Unread only, like the Gmail and Outlook feeds: mail already read on the iPhone doesn't alert here.
+            let v = r.baseline.uidValidity
+            return r.messages.filter { !$0.seen }.map {
+                MailWatcher.Item(id: "\(v).\($0.uid)", sender: $0.sender, subject: $0.subject, preview: $0.preview,
+                                 messageID: nil, link: nil)
+            }
+        } catch ICloudMail.Failure.rejected {
+            rejectedPassword = hash
+            nextAttempt = Date().addingTimeInterval(30 * 60)
+            ICloudStatus.shared.set(.needsPassword, for: accountID)
+            return nil
+        } catch {
+            failures += 1
+            nextAttempt = Date().addingTimeInterval(min(20 * pow(2, Double(min(failures, 6))), 600))
+            if failures >= 3 { ICloudStatus.shared.set(.offline, for: accountID) }
+            return nil
         }
     }
 }

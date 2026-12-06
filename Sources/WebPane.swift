@@ -14,7 +14,7 @@ func makeConfiguration(store: WKWebsiteDataStore, account: Account, service: Ser
         // reminders never double up with ours.
         Outlook.configure(cfg, accountID: service == .calendar ? account.id + "#calendar" : account.id)
     } else {
-        // The app sends its own alerts, so tell Gmail/Calendar web notifications are off (no nag banner).
+        // The app sends its own alerts, so tell Gmail, Google Calendar and iCloud web notifications are off (no nag banner).
         let quiet = WKUserScript(source: """
             try { if (window.Notification) {
               Object.defineProperty(window.Notification, 'permission', { get: () => 'denied' });
