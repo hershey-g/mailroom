@@ -69,7 +69,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 
   if (method === "POST" && pathname === "/v1/icloud") {
     const id = await authenticate(env, request);
-    const body = await readJson<{ email?: unknown; password?: unknown; label?: unknown }>(request, 1024);
+    const body = await readJson<{ email?: unknown; password?: unknown; label?: unknown; username?: unknown }>(request, 2048);
     await icloudConnect(env, id, body);
     ctx.waitUntil(refreshBadgesFor(env, body.email));
     return new Response(null, { status: 204 });

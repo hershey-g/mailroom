@@ -144,7 +144,7 @@ final class MailWatcher {
         var codeIDs = Set<String>()
         if account.provider == .icloud {
             // New unread messages since the last poll (none on the first one), or nil when it couldn't poll.
-            guard let fresh = await icloud.poll(email: account.email) else { return }
+            guard let fresh = await icloud.poll(email: account.email, signInName: account.icloudUser) else { return }
             codeIDs = scanForCodes(fresh, account: account)
             if mode != .off { items = fresh }
         } else if account.provider == .google {
@@ -270,6 +270,7 @@ final class ICloudPoller {
     private var failures = 0
     private var rejectedPassword: Int?          // hash of the password that was refused (never the password)
     private var user: String?                   // the user name form that worked last
+    private var signInName: String?             // the sign-in name the last poll was given
 
     init(accountID: String) { self.accountID = accountID }
 
@@ -286,16 +287,22 @@ final class ICloudPoller {
         nextAttempt = .distantPast
     }
 
-    func poll(email: String) async -> [MailWatcher.Item]? {
+    func poll(email: String, signInName name: String?) async -> [MailWatcher.Item]? {
         guard let password = ICloudKeychain.password(accountID), !password.isEmpty else {
             ICloudStatus.shared.set(.noPassword, for: accountID)
             return nil
+        }
+        if name != signInName {
+            // A new sign-in name goes first and gets a fresh try, even right after a refused password.
+            signInName = name
+            user = nil
+            passwordChanged()
         }
         let hash = password.hashValue
         if hash != rejectedPassword, rejectedPassword != nil { passwordChanged() }   // saved a new one elsewhere
         guard Date() >= nextAttempt else { return nil }
 
-        var users = ICloudMail.userNames(for: email)
+        var users = ICloudMail.userNames(for: email, signInName: name)
         if let user, let i = users.firstIndex(of: user) { users.insert(users.remove(at: i), at: 0) }
         let since = baseline
         do {

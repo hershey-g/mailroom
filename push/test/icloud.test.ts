@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import worker from "../src/index";
-import { imapUsers, pollAccount, pollIcloud, pool } from "../src/icloud";
+import { imapUsers, isSignInName, pollAccount, pollIcloud, pool } from "../src/icloud";
 import { getAccount, openSecret } from "../src/accounts";
 import { ImapClient, ImapError, parseItem, quote } from "../src/imap";
 import { decodeWords, parseHeaders } from "../src/mime";
@@ -266,6 +266,106 @@ describe("iCloud LOGIN user name", () => {
     const r = await call(env, "POST", "/v1/icloud", { email: EMAIL, password: PASSWORD }, auth);
     expect(r.status).toBe(502);
     expect(await env.DB.prepare("SELECT count FROM throttle WHERE bucket LIKE 'icloud-fail:%'").first()).toBeNull();
+  });
+});
+
+describe("iCloud sign-in name (address on a custom domain)", () => {
+  const CUSTOM = "me@example.com";
+  const APPLE_ID = "apple.id@icloud.com";
+  const logins = () => imap.lines.filter((l) => / LOGIN /i.test(l)).map((l) => l.split(" ")[2]);
+
+  it("tries the sign-in name first, then the full address, and nothing made up", () => {
+    expect(imapUsers(CUSTOM, null, APPLE_ID)).toEqual([APPLE_ID, CUSTOM]);
+    // Even for an Apple domain, a given name replaces the name-part guess.
+    expect(imapUsers("me@icloud.com", null, APPLE_ID)).toEqual([APPLE_ID, "me@icloud.com"]);
+    // The same as the address (any case) is just the address.
+    expect(imapUsers(CUSTOM, null, "Me@Example.com")).toEqual([CUSTOM]);
+    // A sign-in name that worked before goes first on the next poll, even without being given again.
+    expect(imapUsers(CUSTOM, APPLE_ID)).toEqual([APPLE_ID, CUSTOM]);
+    // A bare name is only used when it comes from an Apple address.
+    expect(imapUsers(CUSTOM, "me")).toEqual([CUSTOM]);
+  });
+
+  it("accepts only a clean full address", () => {
+    expect(isSignInName(APPLE_ID)).toBe(true);
+    expect(isSignInName("a@b")).toBe(true);
+    for (const bad of ["", "apple", "a b@icloud.com", 'a"@icloud.com', "a'@icloud.com", "a\\@icloud.com", "a@icloud.com\r\nA2 LOGOUT",
+      "a@icloud.com\n", "\u00e9@icloud.com", "a".repeat(250) + "@x.co", 42, null, ["a@b"]]) {
+      expect(isSignInName(bad)).toBe(false);
+    }
+  });
+
+  it("connects with the sign-in name, keeps it, and the cron polls with it", async () => {
+    const env = await makeEnv();
+    imap.add(APPLE_ID, { uidnext: 70 });
+    apns();
+    const { auth } = await paired(env);
+    const r = await call(env, "POST", "/v1/icloud", { email: CUSTOM, password: PASSWORD, username: APPLE_ID }, auth);
+    expect(r.status).toBe(204);
+    expect(logins()).toEqual([`"${APPLE_ID}"`]);
+    const a = (await getAccount(env, CUSTOM))!;
+    expect(a).toMatchObject({ provider: "icloud", status: "ok", imap_user: APPLE_ID, imap_uidnext: 70, failures: 0 });
+
+    imap.lines.length = 0;
+    imap.deliver(APPLE_ID, { from: "A <a@x.com>", subject: "hi" });
+    expect(await pollAccount(env, (await getAccount(env, CUSTOM))!)).toBe("alerted");
+    expect(logins()).toEqual([`"${APPLE_ID}"`]);
+  });
+
+  it("falls back to the full address when the sign-in name is refused, and keeps the one that worked", async () => {
+    const env = await makeEnv();
+    imap.add(CUSTOM, { uidnext: 12 });
+    apns();
+    const { auth } = await paired(env);
+    const r = await call(env, "POST", "/v1/icloud", { email: CUSTOM, password: PASSWORD, username: APPLE_ID }, auth);
+    expect(r.status).toBe(204);
+    expect(logins()).toEqual([`"${APPLE_ID}"`, `"${CUSTOM}"`]);
+    expect(await getAccount(env, CUSTOM)).toMatchObject({ imap_user: CUSTOM });
+    expect(await env.DB.prepare("SELECT count FROM throttle WHERE bucket LIKE 'icloud-fail:%'").first()).toBeNull();
+  });
+
+  it("treats a missing, null or empty username as none", async () => {
+    const env = await makeEnv();
+    imap.add(CUSTOM);
+    apns();
+    const { auth } = await paired(env);
+    for (const username of [undefined, null, ""]) {
+      const r = await call(env, "POST", "/v1/icloud", { email: CUSTOM, password: PASSWORD, username }, auth);
+      expect(r.status).toBe(204);
+    }
+    expect(logins()).toEqual([`"${CUSTOM}"`, `"${CUSTOM}"`, `"${CUSTOM}"`]);
+  });
+
+  it("refuses a bad username before reaching iCloud", async () => {
+    const env = await makeEnv();
+    apns();
+    const { auth } = await paired(env);
+    for (const username of ["apple", "a b@icloud.com", 'x" "y@icloud.com', "x@icloud.com\r\na2 LOGOUT", "a".repeat(255) + "@x", 7, { a: 1 }]) {
+      const r = await call(env, "POST", "/v1/icloud", { email: CUSTOM, password: PASSWORD, username }, auth);
+      expect(r.status).toBe(400);
+      expect(await r.json()).toEqual({ error: "bad_username" });
+    }
+    expect(imap.connections).toBe(0);
+  });
+
+  it("never logs the sign-in name or the password", async () => {
+    const env = await makeEnv();
+    imap.add(CUSTOM, { password: "other-pass-word-xxxx" });
+    apns();
+    const logs: string[] = [];
+    for (const k of ["log", "warn", "error", "info", "debug"] as const) vi.spyOn(console, k).mockImplementation((...a: unknown[]) => void logs.push(a.map(String).join(" ")));
+    const { auth } = await paired(env);
+    expect((await call(env, "POST", "/v1/icloud", { email: CUSTOM, password: PASSWORD, username: APPLE_ID }, auth)).status).toBe(400);
+    imap.loginReply = "NO [UNAVAILABLE] Try again later";
+    expect((await call(env, "POST", "/v1/icloud", { email: CUSTOM, password: PASSWORD, username: APPLE_ID }, auth)).status).toBe(502);
+    setConnector(() => {
+      throw new Error("network down");
+    });
+    expect((await call(env, "POST", "/v1/icloud", { email: CUSTOM, password: PASSWORD, username: APPLE_ID }, auth)).status).toBe(502);
+    const all = logs.join("\n");
+    expect(all).not.toContain(APPLE_ID);
+    expect(all).not.toContain(PASSWORD);
+    vi.restoreAllMocks();
   });
 });
 

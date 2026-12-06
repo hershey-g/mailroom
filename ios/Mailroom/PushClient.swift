@@ -227,19 +227,32 @@ final class PushClient: ObservableObject {
     // MARK: iCloud alerts (app-specific password)
 
     enum ICloudResult: Equatable {
-        case on, wrongPassword, failed(String)
+        case on, wrongPassword, badSignInName, failed(String)
+    }
+
+    /// A sign-in name the push server will take: a full address of printable ASCII, no spaces or quotes,
+    /// at most 254 characters (same check as push/src/icloud.ts isSignInName).
+    static func isValidSignInName(_ s: String) -> Bool {
+        let bad: Set<UInt8> = [0x22, 0x27, 0x5C]   // " ' and backslash
+        return s.utf8.count <= 254 && s.contains("@")
+            && s.utf8.allSatisfy { $0 >= 0x21 && $0 <= 0x7E && !bad.contains($0) }
     }
 
     /// Sends the app-specific password to the push server, which signs in to iCloud Mail with it.
     /// The password only lives in this request: it is never stored, logged or put in `message`.
-    func turnOnICloud(_ account: Account, password: String) async -> ICloudResult {
+    /// `signInName` is the optional Apple Account email for an iCloud address on a custom domain, sent as
+    /// "username" and left out when nil.
+    func turnOnICloud(_ account: Account, password: String, signInName: String? = nil) async -> ICloudResult {
         guard account.provider == .icloud else { return .failed("This isn't an iCloud account.") }
         guard isPaired else { return .failed(Self.describe(PushError.notPaired)) }
+        if let signInName, !Self.isValidSignInName(signInName) { return .badSignInName }
         busy = true
         defer { busy = false }
         do {
-            struct Body: Encodable { let email: String; let password: String; let label: String }
-            let body = try JSONEncoder().encode(Body(email: account.email, password: password, label: account.label))
+            // A nil username is left out of the JSON (synthesized Encodable skips nil optionals).
+            struct Body: Encodable { let email: String; let password: String; let label: String; let username: String? }
+            let body = try JSONEncoder().encode(Body(email: account.email, password: password, label: account.label,
+                                                     username: signInName))
             try await callNoContent("POST", "/v1/icloud", body: body)
             await sync()
             return .on
@@ -247,6 +260,8 @@ final class PushClient: ObservableObject {
             return .wrongPassword
         } catch PushError.server(400, "bad_password") {
             return .failed("Check the password and try again.")
+        } catch PushError.server(400, "bad_username") {
+            return .badSignInName
         } catch PushError.server(400, "bad_email") {
             return .failed("The push server didn't accept \(account.email).")
         } catch PushError.server(429, _) {

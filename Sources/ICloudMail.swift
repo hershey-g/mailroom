@@ -52,11 +52,26 @@ enum ICloudMail {
     static let previewLength = 400
 
     /// User names to try. Apple says the full address usually works and the name part is the fallback.
-    static func userNames(for email: String) -> [String] {
+    /// With a sign-in name (an iCloud address on the person's own domain signs in with the Apple Account address):
+    /// that name, then the full address, nothing else. Names are never made up from a custom domain.
+    /// Same rules as the push server (push/src/icloud.ts imapUsers).
+    static func userNames(for email: String, signInName: String? = nil) -> [String] {
         let e = email.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let n = signInName?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty,
+           isValidSignInName(n), n.caseInsensitiveCompare(e) != .orderedSame {
+            return [n, e]
+        }
         let parts = e.split(separator: "@", maxSplits: 1).map(String.init)
         guard parts.count == 2, ["icloud.com", "me.com", "mac.com"].contains(parts[1].lowercased()) else { return [e] }
         return [e, parts[0]]
+    }
+
+    /// A sign-in name the person typed: a full address of printable ASCII, no spaces or quotes, at most 254
+    /// characters. Same check as the push server, so it can never break out of the quoted LOGIN argument.
+    static func isValidSignInName(_ s: String) -> Bool {
+        let bad: Set<UInt8> = [0x22, 0x27, 0x5C]   // " ' \
+        return s.utf8.count <= 254 && s.contains("@")
+            && s.utf8.allSatisfy { $0 >= 0x21 && $0 <= 0x7E && !bad.contains($0) }
     }
 
     // MARK: - Poll

@@ -159,15 +159,24 @@ struct AccountRow: View {
 
 /// iCloud has no feed the app can read, so unread counts, alerts and sign-in codes use IMAP with an
 /// Apple app-specific password. It's checked before it's saved, then kept in the Keychain.
+/// An iCloud address on the person's own domain may sign in with a different name (the Apple Account address):
+/// that optional sign-in name is saved with the account, not in the Keychain, since it isn't a secret.
 struct ICloudPasswordRow: View {
     let account: Account
     @ObservedObject private var status = ICloudStatus.shared
     @State private var password = ""
+    @State private var signInName: String
+    @State private var nameError = false
     @State private var checking = false
     @State private var result: (text: String, ok: Bool)?
     @State private var saved = false
 
     static let manageURL = URL(string: "https://account.apple.com/account/manage")!
+
+    init(account: Account) {
+        self.account = account
+        _signInName = State(initialValue: account.icloudUser ?? "")
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -177,6 +186,19 @@ struct ICloudPasswordRow: View {
                     .onSubmit(save)
                 Button(checking ? "Checking…" : "Save", action: save)
                     .disabled(checking || password.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            TextField("Sign-in name", text: $signInName,
+                      prompt: Text("Sign-in name (only if your iCloud address uses your own domain)"))
+                .textContentType(.username)
+                .autocorrectionDisabled()
+                .onSubmit { _ = saveName() }
+                .onDisappear { _ = saveName() }
+                .onChange(of: signInName) { _, _ in nameError = false }
+                .onChange(of: account.icloudUser) { _, new in signInName = new ?? "" }
+                .help("Your Apple Account email, if Apple's mail server doesn't take the address itself")
+            if nameError {
+                Text("Use the full Apple Account email, like name@icloud.com")
+                    .font(.caption).foregroundStyle(.red)
             }
             Text("Lets the app count unread mail and alert you. Make one at account.apple.com, under Sign-In and Security.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -205,14 +227,31 @@ struct ICloudPasswordRow: View {
         }
     }
 
+    /// Saves the sign-in name with the account when it changed, and polls again with it.
+    /// `name` is what to sign in with (nil for none); `valid` is false when it isn't a usable address.
+    private func saveName() -> (valid: Bool, name: String?) {
+        let n = signInName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard n.isEmpty || ICloudMail.isValidSignInName(n) else { nameError = true; return (false, nil) }
+        nameError = false
+        let value: String? = n.isEmpty || n.caseInsensitiveCompare(account.email) == .orderedSame ? nil : n
+        if var a = AccountStore.shared.find(account.id), a.icloudUser != value {
+            a.icloudUser = value
+            AccountStore.shared.update(a)
+            NotificationCenter.default.post(name: ICloudStatus.passwordSaved, object: a.id)
+        }
+        return (true, value)
+    }
+
     private func save() {
         let pw = password.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !pw.isEmpty, !checking else { return }
+        let (valid, name) = saveName()
+        guard valid else { return }
         checking = true
         result = nil
         let a = account
         Task { @MainActor in
-            let check = await ICloudMail.checkLogin(users: ICloudMail.userNames(for: a.email), password: pw)
+            let check = await ICloudMail.checkLogin(users: ICloudMail.userNames(for: a.email, signInName: name), password: pw)
             checking = false
             switch check {
             case .failure(.rejected):
