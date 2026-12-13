@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>Mail &amp; Calendar for Google</title>
+    <title>Mailroom</title>
     <welcome file="welcome.html" mime-type="text/html"/>
     <conclusion file="conclusion.html" mime-type="text/html"/>
     <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
@@ -12,6 +12,6 @@
         <line choice="default"><line choice="apps"/></line>
     </choices-outline>
     <choice id="default"/>
-    <choice id="apps" visible="false"><pkg-ref id="com.hersheyg.googleapps.apps"/></choice>
-    <pkg-ref id="com.hersheyg.googleapps.apps" version="__VERSION__" onConclusion="none">apps.pkg</pkg-ref>
+    <choice id="apps" visible="false"><pkg-ref id="com.hersheyg.mailroom.app"/></choice>
+    <pkg-ref id="com.hersheyg.mailroom.app" version="__VERSION__" onConclusion="none">apps.pkg</pkg-ref>
 </installer-gui-script>

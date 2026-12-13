@@ -1,0 +1,38 @@
+name = "mailroom-push"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+# Deploy to your own subdomain (see ios/SETUP.md step 5). Uncomment after the zone is on Cloudflare.
+# routes = [{ pattern = "push.hersheyg.app", custom_domain = true }]
+
+[vars]
+# The public URL of this Worker, no trailing slash. Used for the OAuth redirect and the Pub/Sub audience.
+PUBLIC_URL = "https://push.hersheyg.app"
+# projects/<project-id>/topics/<topic>
+GOOGLE_PUBSUB_TOPIC = "projects/REPLACE_ME/topics/mailroom-gmail"
+# The service account the Pub/Sub push subscription signs its OIDC tokens with.
+PUBSUB_SERVICE_ACCOUNT = "mailroom-push@REPLACE_ME.iam.gserviceaccount.com"
+# Default APNs host for devices that don't say. TestFlight and App Store builds use "production".
+APNS_ENV = "production"
+APNS_TOPIC = "com.hersheyg.mailroom.ios"
+APNS_TEAM_ID = "3L9KVW55SQ"
+
+# Secrets (wrangler secret put <NAME>): TOKEN_KEY, GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, APNS_KEY_P8, APNS_KEY_ID,
+# MS_CLIENT_ID, MS_CLIENT_SECRET (Outlook alerts, see SETUP-MICROSOFT-ICLOUD.md)
+
+[[d1_databases]]
+binding = "DB"
+database_name = "mailroom-push"
+database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+migrations_dir = "migrations"
+
+[triggers]
+# Must match the CRON_* constants in src/cron.ts.
+#   every minute: poll iCloud inboxes over IMAP
+#   every 6 hours: renew Outlook (Graph) subscriptions ending within 24 hours (they last about 70 hours)
+#   daily: renew Gmail watches (they expire after 7 days), drop dead devices, prune old rows
+crons = ["* * * * *", "23 */6 * * *", "17 7 * * *"]
+
+[observability]
+enabled = true
