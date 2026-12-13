@@ -22,6 +22,31 @@ func makeConfiguration(store: WKWebsiteDataStore, account: Account, service: Ser
             } } catch (e) {}
             """, injectionTime: .atDocumentStart, forMainFrameOnly: false, in: .page)
         cfg.userContentController.addUserScript(quiet)
+        // Gmail's in-page calling (Meet and Chat calls) can't ring here, so Gmail shows "A system problem might
+        // not let you make or get calls here". Calls go through Zoom, so dismiss that one banner and nothing else.
+        let noCallsBanner = WKUserScript(source: """
+            (() => {
+              if (location.hostname !== 'mail.google.com') return;
+              const phrase = /not let you make or get calls/i;
+              const hide = (el) => {
+                const box = el.closest('[role="alert"], [aria-live]') || el;
+                const close = box.querySelector('[aria-label="Close"], [aria-label="Dismiss"], [data-tooltip="Close"]');
+                if (close) close.click();
+                box.style.setProperty('display', 'none', 'important');
+              };
+              const scan = (node) => {
+                if (node.nodeType === 3) node = node.parentElement;   // text dropped into an existing banner
+                if (!node || node.nodeType !== 1) return;
+                const t = node.textContent || '';
+                if (t.length > 400 || !phrase.test(t)) return;
+                const hit = [...node.querySelectorAll('*')].reverse().find(e => phrase.test(e.textContent || '')) || node;
+                hide(hit);
+              };
+              new MutationObserver(ms => { for (const m of ms) m.addedNodes.forEach(scan); })
+                .observe(document.documentElement, { childList: true, subtree: true });
+            })();
+            """, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: .page)
+        cfg.userContentController.addUserScript(noCallsBanner)
     }
     WebExtensionsHost.shared.prepare(cfg)
     return cfg
