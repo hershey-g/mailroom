@@ -4,14 +4,23 @@ import dnssd
 /// Works out whether a custom-domain address is on Google, Microsoft or Apple from the domain's MX
 /// records, looked up with the system resolver (nothing leaves the Mac but the DNS query).
 enum MailHost {
+    /// Mail servers each provider uses for custom domains. Every MX host has to be one of them, all the same
+    /// provider: a domain behind a filter (Proofpoint, Mimecast, Barracuda...) or with an unknown backup gets nil.
+    private static let known: [(suffix: String, provider: Provider)] = [
+        ("google.com", .google), ("googlemail.com", .google),
+        ("mail.protection.outlook.com", .microsoftWork),      // Microsoft 365
+        ("mx.microsoft", .microsoftWork),                     // Microsoft 365 with DNSSEC (o-v1.mx.microsoft)
+        ("mail.protection.office365.us", .microsoftWork),     // GCC High / DoD
+        ("mail.protection.partner.outlook.cn", .microsoftWork),
+        ("olc.protection.outlook.com", .microsoftPersonal),   // Outlook.com personalized domains
+        ("hotmail.com", .microsoftPersonal),                  // older Outlook.com custom domains (pamx1.hotmail.com)
+        ("mail.icloud.com", .icloud),
+    ]
+
     static func provider(forMX hosts: [String]) -> Provider? {
-        func any(_ suffixes: [String]) -> Bool {
-            hosts.contains { h in suffixes.contains { h == $0 || h.hasSuffix("." + $0) } }
-        }
-        if any(["google.com", "googlemail.com"]) { return .google }
-        if any(["mail.protection.outlook.com", "outlook.com"]) { return .microsoftWork }
-        if any(["mail.icloud.com", "icloud.com"]) { return .icloud }
-        return nil
+        let found = hosts.map { h in known.first { h == $0.suffix || h.hasSuffix("." + $0.suffix) }?.provider }
+        guard let first = found.first ?? nil, found.allSatisfy({ $0 == first }) else { return nil }
+        return first
     }
 
     static func mxHosts(_ domain: String, timeout: TimeInterval = 3) async -> [String] {
