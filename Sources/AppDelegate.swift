@@ -31,6 +31,7 @@ private extension NSToolbarItem.Identifier {
     static let reload = NSToolbarItem.Identifier("reload")
     static let accounts = NSToolbarItem.Identifier("accounts")
     static let services = NSToolbarItem.Identifier("services")
+    static let addAccount = NSToolbarItem.Identifier("addAccount")
 }
 
 @MainActor
@@ -250,7 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             accountsMenu.addItem(item)
         }
         if !model.accounts.isEmpty { accountsMenu.addItem(.separator()) }
-        let add = NSMenuItem(title: "Add Account…", action: #selector(openSettings), keyEquivalent: "")
+        let add = NSMenuItem(title: "Add Account…", action: #selector(showAddAccount), keyEquivalent: "")
         add.target = self
         accountsMenu.addItem(add)
     }
@@ -351,6 +352,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         return false
     }
 
+    private var addSheet: NSWindow?
+
+    /// The toolbar's + button and Add Account… in the menus. With no accounts yet, the window already shows the form.
+    @objc func showAddAccount() {
+        showMain()
+        guard let window, !model.accounts.isEmpty, addSheet == nil else { return }
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: AddAccountSheet { [weak self] in
+            guard let self, let s = self.addSheet else { return }
+            self.window?.endSheet(s)
+            self.addSheet = nil
+        }))
+        addSheet = sheet
+        window.beginSheet(sheet)
+    }
+
     @objc func openSettings() {
         if settingsWindow == nil {
             let w = NSWindow(contentViewController: NSHostingController(rootView: SettingsView()))
@@ -367,7 +383,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     // MARK: Toolbar
 
     func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-        [.back, .forward, .flexibleSpace, .services, .accounts, .flexibleSpace, .reload]
+        [.back, .forward, .flexibleSpace, .services, .accounts, .addAccount, .flexibleSpace, .reload]
     }
 
     func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
@@ -396,6 +412,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         case .back: spec = ("Back", "chevron.left", #selector(goBack))
         case .forward: spec = ("Forward", "chevron.right", #selector(goForward))
         case .reload: spec = ("Reload", "arrow.clockwise", #selector(reloadPage))
+        case .addAccount: spec = ("Add Account", "plus", #selector(showAddAccount))
         default: return nil
         }
         let item = NSToolbarItem(itemIdentifier: id)
@@ -545,6 +562,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         add(appMenu, "Quit \(name)", #selector(NSApplication.terminate(_:)), "q")
 
         let file = submenu("File")
+        add(file, "Add Account…", #selector(showAddAccount), "n", [.command, .shift], target: self)
+        file.addItem(.separator())
         add(file, "Print…", #selector(printPage), "p", target: self)
         file.addItem(.separator())
         add(file, "Close Window", #selector(NSWindow.performClose(_:)), "w")

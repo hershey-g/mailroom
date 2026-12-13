@@ -1,0 +1,172 @@
+import SwiftUI
+import dnssd
+
+/// Works out whether a custom-domain address is on Google, Microsoft or Apple from the domain's MX
+/// records, looked up with the system resolver (nothing leaves the Mac but the DNS query).
+enum MailHost {
+    static func provider(forMX hosts: [String]) -> Provider? {
+        func any(_ suffixes: [String]) -> Bool {
+            hosts.contains { h in suffixes.contains { h == $0 || h.hasSuffix("." + $0) } }
+        }
+        if any(["google.com", "googlemail.com"]) { return .google }
+        if any(["mail.protection.outlook.com", "outlook.com"]) { return .microsoftWork }
+        if any(["mail.icloud.com", "icloud.com"]) { return .icloud }
+        return nil
+    }
+
+    static func mxHosts(_ domain: String, timeout: TimeInterval = 3) async -> [String] {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async { cont.resume(returning: query(domain, timeout)) }
+        }
+    }
+
+    private final class Box { var hosts: [String] = [] }
+
+    private static func query(_ domain: String, _ timeout: TimeInterval) -> [String] {
+        let box = Box()
+        let ctx = Unmanaged.passUnretained(box).toOpaque()
+        let reply: DNSServiceQueryRecordReply = { _, _, _, err, _, _, _, rdlen, rdata, _, ctx in
+            guard err == kDNSServiceErr_NoError, let rdata, let ctx, rdlen > 3 else { return }
+            let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
+            let p = rdata.assumingMemoryBound(to: UInt8.self)
+            let len = Int(rdlen)
+            var i = 2                                  // skip the 16-bit preference
+            var labels: [String] = []
+            while i < len {
+                let n = Int(p[i]); i += 1
+                if n == 0 || n > 63 || i + n > len { break }
+                labels.append(String(decoding: UnsafeBufferPointer(start: p + i, count: n), as: UTF8.self))
+                i += n
+            }
+            if !labels.isEmpty { box.hosts.append(labels.joined(separator: ".").lowercased()) }
+        }
+        var ref: DNSServiceRef?
+        guard DNSServiceQueryRecord(&ref, 0, 0, domain, UInt16(kDNSServiceType_MX), UInt16(kDNSServiceClass_IN),
+                                    reply, ctx) == kDNSServiceErr_NoError, let ref else { return [] }
+        defer { DNSServiceRefDeallocate(ref) }
+        let fd = DNSServiceRefSockFD(ref)
+        let deadline = Date().addingTimeInterval(timeout)
+        while Date() < deadline {
+            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            let left = Int32(max(0, deadline.timeIntervalSinceNow) * 1000)
+            let r = poll(&pfd, 1, min(left, 300))
+            if r > 0 {
+                if DNSServiceProcessResult(ref) != kDNSServiceErr_NoError { break }
+            } else if r < 0 {
+                break
+            } else if !box.hosts.isEmpty {
+                break                                  // answers in, and quiet for 300 ms
+            }
+        }
+        return box.hosts
+    }
+}
+
+/// The account type as you type an address: known domains at once, other domains from their mail servers.
+/// Picking a type by hand always wins.
+@MainActor
+final class TypeGuesser: ObservableObject {
+    @Published var provider: Provider = .google
+    @Published private(set) var note: String?
+    private var picked = false
+    private var domain = ""
+    private var task: Task<Void, Never>?
+
+    func emailChanged(_ email: String) {
+        guard !picked else { return }
+        if let known = Provider.guess(for: email) {
+            task?.cancel(); domain = ""; provider = known; note = nil
+            return
+        }
+        let parts = email.split(separator: "@", omittingEmptySubsequences: false)
+        let d = parts.count == 2 ? parts[1].lowercased().trimmingCharacters(in: .whitespaces) : ""
+        guard d.contains("."), (d.split(separator: ".").last?.count ?? 0) >= 2, !d.contains(" ") else {
+            task?.cancel(); domain = ""; note = nil
+            return
+        }
+        guard d != domain else { return }
+        domain = d
+        task?.cancel()
+        task = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            self?.note = "Checking \(d)…"
+            let hosts = await MailHost.mxHosts(d)
+            guard !Task.isCancelled, let self, !self.picked, self.domain == d else { return }
+            if let p = MailHost.provider(forMX: hosts) {
+                self.provider = p
+                self.note = "\(d) mail runs on \(p.company), so this is set to \(p.short)."
+            } else {
+                self.note = nil
+            }
+        }
+    }
+
+    func pick(_ p: Provider) { picked = true; task?.cancel(); provider = p; note = nil }
+
+    func reset() { picked = false; task?.cancel(); domain = ""; provider = .google; note = nil }
+}
+
+/// The sheet behind the toolbar's + button and Add Account… in the menus.
+struct AddAccountSheet: View {
+    var done: () -> Void
+    @StateObject private var guesser = TypeGuesser()
+    @State private var email = ""
+    @State private var label = ""
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Add an account")
+                .font(.title3.weight(.semibold))
+                .padding([.horizontal, .top], 20)
+            Form {
+                Section {
+                    TextField("Email", text: $email, prompt: Text("you@example.com"))
+                        .focused($focused)
+                        .onChange(of: email) { _, e in guesser.emailChanged(e) }
+                        .onSubmit(add)
+                    Picker("Type", selection: Binding(get: { guesser.provider }, set: { guesser.pick($0) })) {
+                        ForEach(Provider.allCases) { Text($0.title).tag($0) }
+                    }
+                    TextField("Label", text: $label, prompt: Text("Optional, like Work or Personal"))
+                        .onSubmit(add)
+                } footer: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if let note = guesser.note { Text(note) }
+                        Text(footer)
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            HStack {
+                Spacer()
+                Button("Cancel", role: .cancel, action: done)
+                    .keyboardShortcut(.cancelAction)
+                Button("Add Account", action: add)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!email.contains("@"))
+            }
+            .padding([.horizontal, .bottom], 20)
+        }
+        .frame(width: 460)
+        .onAppear { focused = true }
+    }
+
+    private var footer: String {
+        switch guesser.provider {
+        case .google: return "You'll sign in on Google's own page next."
+        case .microsoftWork, .microsoftPersonal: return "You'll sign in on Microsoft's own page next. Work accounts may need IT to approve it."
+        case .icloud: return "You'll sign in on Apple's own page next. For the unread badge and alerts, add an app-specific password in Settings afterwards."
+        }
+    }
+
+    private func add() {
+        guard email.contains("@"),
+              let a = AccountStore.shared.add(email: email, label: label, provider: guesser.provider) else { return }
+        done()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { AppModel.shared.select(a.id) }
+    }
+}

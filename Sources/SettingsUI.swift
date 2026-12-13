@@ -35,8 +35,7 @@ struct AccountsSettings: View {
     @ObservedObject private var store = AccountStore.shared
     @State private var newEmail = ""
     @State private var newLabel = ""
-    @State private var newProvider: Provider = .google
-    @State private var providerPicked = false
+    @StateObject private var guesser = TypeGuesser()
     @State private var removing: Account?
 
     var body: some View {
@@ -57,11 +56,12 @@ struct AccountsSettings: View {
 
             Section("Add an account") {
                 TextField("Email", text: $newEmail, prompt: Text("you@example.com"))
-                    .onChange(of: newEmail) { _, e in
-                        if !providerPicked { newProvider = Provider.guess(for: e) ?? .google }
-                    }
-                Picker("Type", selection: Binding(get: { newProvider }, set: { newProvider = $0; providerPicked = true })) {
+                    .onChange(of: newEmail) { _, e in guesser.emailChanged(e) }
+                Picker("Type", selection: Binding(get: { guesser.provider }, set: { guesser.pick($0) })) {
                     ForEach(Provider.allCases) { Text($0.title).tag($0) }
+                }
+                if let note = guesser.note {
+                    Text(note).font(.caption).foregroundStyle(.secondary)
                 }
                 TextField("Label", text: $newLabel, prompt: Text("Optional, like Work or Personal"))
                 HStack {
@@ -89,8 +89,8 @@ struct AccountsSettings: View {
     }
 
     private func add() {
-        if store.add(email: newEmail, label: newLabel, provider: newProvider) != nil {
-            newEmail = ""; newLabel = ""; providerPicked = false; newProvider = .google
+        if store.add(email: newEmail, label: newLabel, provider: guesser.provider) != nil {
+            newEmail = ""; newLabel = ""; guesser.reset()
         }
     }
 }
@@ -425,8 +425,7 @@ enum Notifs {
 struct AddAccountView: View {
     @State private var email = ""
     @State private var label = ""
-    @State private var provider: Provider = .google
-    @State private var providerPicked = false
+    @StateObject private var guesser = TypeGuesser()
     @FocusState private var focused: Bool
 
     var body: some View {
@@ -445,11 +444,15 @@ struct AddAccountView: View {
                     .textFieldStyle(.roundedBorder)
                     .focused($focused)
                     .onSubmit(add)
-                    .onChange(of: email) { _, e in if !providerPicked { provider = Provider.guess(for: e) ?? .google } }
-                Picker("", selection: Binding(get: { provider }, set: { provider = $0; providerPicked = true })) {
+                    .onChange(of: email) { _, e in guesser.emailChanged(e) }
+                Picker("", selection: Binding(get: { guesser.provider }, set: { guesser.pick($0) })) {
                     ForEach(Provider.allCases) { Text($0.title).tag($0) }
                 }
                 .labelsHidden()
+                if let note = guesser.note {
+                    Text(note).font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
                 TextField("Label, like Work or Personal (optional)", text: $label)
                     .textFieldStyle(.roundedBorder)
                     .onSubmit(add)
@@ -472,7 +475,7 @@ struct AddAccountView: View {
     }
 
     private func add() {
-        guard let a = AccountStore.shared.add(email: email, label: label, provider: provider) else { return }
+        guard let a = AccountStore.shared.add(email: email, label: label, provider: guesser.provider) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { AppModel.shared.select(a.id) }
     }
 }
