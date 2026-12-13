@@ -25,7 +25,7 @@ struct CalEvent {
 private let lookahead: TimeInterval = 30 * 24 * 3600
 private let reminderWindow: TimeInterval = 26 * 3600
 
-/// Google Calendar app: alerts 5 minutes before each meeting and again when it starts.
+/// Calendar app: alerts 5 minutes before each meeting and again when it starts.
 /// Events come straight from each account's signed-in Calendar page (no macOS calendar accounts).
 /// Alerts are scheduled with macOS ahead of time, so they fire even if the app isn't running.
 @MainActor

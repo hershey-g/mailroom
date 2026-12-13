@@ -4,7 +4,7 @@
 #   ./build.sh                 build into build/public
 #   ./build.sh --install       ...and install to ~/Applications
 #   ./build.sh --run           ...install and (re)launch
-#   ./build.sh --personal ...  same, as "Gmail" / "Google Calendar" with separate settings
+#   ./build.sh --personal ...  same, as Hershey's own copies (own app IDs and settings, never auto-updated)
 #   ./build.sh --release       universal, Developer ID signed, installer pkg in dist/, notarized
 #                              (notarizing needs: xcrun notarytool store-credentials notary ...)
 set -euo pipefail
@@ -31,9 +31,11 @@ if [ $FLAVOR = public ]; then
   CAL=("Dayroom"               Dayroom            com.hersheyg.dayroom       dayroom     dayroom)
 else
   SUITE=com.hersheyg.personalapps; UPDATES=false   # personal copies never pull the public installer
-  SEPARATE=true                                     # personal: Gmail and Google Calendar are separate apps
-  MAIL=("Gmail"                Gmail              com.hersheyg.gmail         hgmail      mail)
-  CAL=("Google Calendar"       GoogleCalendar     com.hersheyg.calendar      hgcalendar  calendar)
+  SEPARATE=true                                     # personal: mail and calendar are separate apps
+  # Named like the public apps, but the app IDs stay the old ones so sign-ins, settings and
+  # notification permissions carry over from when these were "Gmail" and "Google Calendar".
+  MAIL=("Mailroom"             Mailroom           com.hersheyg.gmail         hgmail      mailroom)
+  CAL=("Dayroom"               Dayroom            com.hersheyg.calendar      hgcalendar  dayroom)
 fi
 
 OUT="build/$FLAVOR"
@@ -123,6 +125,17 @@ echo "Built $FLAVOR $VERSION ($BUILD) in $OUT"
 if [ $INSTALL = 1 ]; then
   mkdir -p "$HOME/Applications"
   INSTALL_LIST=("${MAIL[0]}:${MAIL[1]}")
+  # The personal copies used to be "Gmail" and "Google Calendar": quit those and move them to the Trash.
+  if [ $FLAVOR = personal ]; then
+    for old in "Gmail:Gmail" "Google Calendar:GoogleCalendar"; do
+      oname="${old%%:*}"; oexe="${old#*:}"; opath="$HOME/Applications/$oname.app"
+      [ -d "$opath" ] || continue
+      osascript -e "tell application \"$opath\" to quit" 2>/dev/null || true
+      sleep 1; pkill -x "$oexe" 2>/dev/null || true
+      mv "$opath" "$HOME/.Trash/$oname $(date +%Y%m%d-%H%M%S).app"
+      echo "Moved old $oname.app to the Trash"
+    done
+  fi
   # Personal flavor keeps its standalone calendar app installed; public Mailroom installs Dayroom on request.
   [ $FLAVOR = personal ] && INSTALL_LIST+=("${CAL[0]}:${CAL[1]}")
   for pair in "${INSTALL_LIST[@]}"; do

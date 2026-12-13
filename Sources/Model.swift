@@ -20,7 +20,7 @@ enum AppRole: String {
     var name: String { (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String) ?? "Mailroom" }
     var scheme: String { info("HGScheme") ?? "mailroom" }
 
-    /// The calendar app this build can hand off to (Dayroom / the personal "Google Calendar").
+    /// The calendar app this build can hand off to (Dayroom).
     static var calendarAppName: String { info(current == .mail ? "HGSiblingName" : "CFBundleDisplayName") ?? "Dayroom" }
     static var calendarBundleID: String? { current == .mail ? info("HGSiblingBundleID") : Bundle.main.bundleIdentifier }
     static var mailAppName: String { info(current == .mail ? "CFBundleDisplayName" : "HGSiblingName") ?? "Mailroom" }
