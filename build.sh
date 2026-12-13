@@ -128,7 +128,9 @@ if [ $INSTALL = 1 ]; then
   APPDIR=/Applications; [ -w /Applications ] || APPDIR="$HOME/Applications"
   mkdir -p "$APPDIR"
   INSTALL_LIST=("${MAIL[0]}:${MAIL[1]}")
-  # The personal copies used to be "Gmail" and "Google Calendar": quit those and move them to the Trash.
+  # The personal copies used to be "Gmail" and "Google Calendar": quit and delete those. Deleted, not
+  # trashed: cleanup tools that watch the Trash (AppCleaner's SmartDelete) also trash the app's data
+  # (sign-ins, settings), and these copies share their app IDs, and so their data, with the new ones.
   if [ $FLAVOR = personal ]; then
     olds=("Gmail:Gmail" "Google Calendar:GoogleCalendar")
     # Copies left in ~/Applications by earlier installs would show up twice once these live in /Applications.
@@ -138,8 +140,8 @@ if [ $INSTALL = 1 ]; then
       [ -d "$opath" ] || continue
       osascript -e "tell application \"$opath\" to quit" 2>/dev/null || true
       sleep 1; pkill -x "$oexe" 2>/dev/null || true
-      mv "$opath" "$HOME/.Trash/$oname $(date +%Y%m%d-%H%M%S).app"
-      echo "Moved old $oname.app to the Trash"
+      rm -rf "$opath"
+      echo "Removed old $oname.app"
     done
   fi
   # Personal flavor keeps its standalone calendar app installed; public Mailroom installs Dayroom on request.
