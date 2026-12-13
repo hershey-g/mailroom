@@ -73,7 +73,7 @@ dock_tile() {  # $1 app path, $2 bundle id, $3 icon style
   clang -bundle -fobjc-arc -O2 -mmacosx-version-min=14.0 $archs -isysroot "$SDK" -framework Cocoa \
     Tools/DateTile/DateTile.m -o "$plug/Contents/MacOS/DateTile"
   sed -e "s/__ID__/$2/g" -e "s/__VERSION__/$VERSION/g" -e "s/__BUILD__/$BUILD/g" -e "s/__SUITE__/$SUITE/g" \
-    Tools/DateTile/Info.plist > "$plug/Contents/Info.plist"
+    -e "s/__ICON__/$3/g" Tools/DateTile/Info.plist > "$plug/Contents/Info.plist"
   build/obj/mkicon "$3-blank" "$plug/Contents/Resources/blank.png"
   sips -z 512 512 "$plug/Contents/Resources/blank.png" >/dev/null
   /usr/libexec/PlistBuddy -c "Add :NSDockTilePlugIn string DateTile.docktileplugin" "$1/Contents/Info.plist"

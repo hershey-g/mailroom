@@ -10,5 +10,6 @@
     <key>CFBundleVersion</key><string>__BUILD__</string>
     <key>NSPrincipalClass</key><string>HGDateTilePlugIn</string>
     <key>HGSharedSuite</key><string>__SUITE__</string>
+    <key>HGIcon</key><string>__ICON__</string>
 </dict>
 </plist>
