@@ -34,10 +34,12 @@ enum MailHost {
     private static func query(_ domain: String, _ timeout: TimeInterval) -> [String] {
         let box = Box()
         let ctx = Unmanaged.passUnretained(box).toOpaque()
-        let reply: DNSServiceQueryRecordReply = { _, _, _, err, _, _, _, rdlen, rdata, _, ctx in
+        let reply: DNSServiceQueryRecordReply = { _, flags, _, err, _, rrtype, _, rdlen, rdata, _, ctx in
             guard let ctx else { return }
             let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
             guard err == kDNSServiceErr_NoError else { box.failed = true; return }   // no such record or name
+            // ReturnIntermediates also hands over CNAMEs along the way, and removals come without the Add flag.
+            guard rrtype == UInt16(kDNSServiceType_MX), flags & DNSServiceFlags(kDNSServiceFlagsAdd) != 0 else { return }
             guard let rdata, rdlen > 3 else { box.failed = true; return }                  // "null MX": no mail here
             let p = rdata.assumingMemoryBound(to: UInt8.self)
             let len = Int(rdlen)
@@ -56,22 +58,28 @@ enum MailHost {
         let flags = DNSServiceFlags(kDNSServiceFlagsReturnIntermediates)
         guard DNSServiceQueryRecord(&ref, flags, 0, domain, UInt16(kDNSServiceType_MX), UInt16(kDNSServiceClass_IN),
                                     reply, ctx) == kDNSServiceErr_NoError, let ref else { return [] }
-        defer { DNSServiceRefDeallocate(ref) }
-        let fd = DNSServiceRefSockFD(ref)
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
-            var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-            let left = Int32(max(0, deadline.timeIntervalSinceNow) * 1000)
-            let r = poll(&pfd, 1, min(left, 300))
-            if r > 0 {
-                if DNSServiceProcessResult(ref) != kDNSServiceErr_NoError || (box.failed && box.hosts.isEmpty) { break }
-            } else if r < 0 {
-                break
-            } else if !box.hosts.isEmpty {
-                break                                  // answers in, and quiet for 300 ms
+        // Callbacks only run inside DNSServiceProcessResult below, and the ref is gone before box is released.
+        return withExtendedLifetime(box) {
+            defer { DNSServiceRefDeallocate(ref) }
+            let fd = DNSServiceRefSockFD(ref)
+            guard fd >= 0 else { return [] }
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+                let left = Int32(max(0, deadline.timeIntervalSinceNow) * 1000)
+                let r = poll(&pfd, 1, min(left, 300))
+                if r > 0 {
+                    if pfd.revents & Int16(POLLIN) == 0 { break }   // POLLHUP / POLLERR: the daemon went away
+                    if DNSServiceProcessResult(ref) != kDNSServiceErr_NoError || (box.failed && box.hosts.isEmpty) { break }
+                } else if r < 0 {
+                    if errno == EINTR { continue }
+                    break
+                } else if !box.hosts.isEmpty {
+                    break                                  // answers in, and quiet for 300 ms
+                }
             }
+            return box.hosts
         }
-        return box.hosts
     }
 }
 
