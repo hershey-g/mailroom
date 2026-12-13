@@ -35,7 +35,8 @@ func makeConfiguration(store: WKWebsiteDataStore, account: Account, service: Ser
                 box.style.setProperty('display', 'none', 'important');
               };
               const scan = (node) => {
-                if (node.nodeType !== 1) return;
+                if (node.nodeType === 3) node = node.parentElement;   // text dropped into an existing banner
+                if (!node || node.nodeType !== 1) return;
                 const t = node.textContent || '';
                 if (t.length > 400 || !phrase.test(t)) return;
                 const hit = [...node.querySelectorAll('*')].reverse().find(e => phrase.test(e.textContent || '')) || node;
