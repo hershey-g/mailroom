@@ -357,14 +357,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     /// The toolbar's + button and Add Account… in the menus. With no accounts yet, the window already shows the form.
     @objc func showAddAccount() {
         showMain()
-        guard let window, !model.accounts.isEmpty, addSheet == nil else { return }
+        if let s = addSheet { s.makeKeyAndOrderFront(nil); return }
+        guard let window, !model.accounts.isEmpty else { return }
         let sheet = NSWindow(contentViewController: NSHostingController(rootView: AddAccountSheet { [weak self] in
-            guard let self, let s = self.addSheet else { return }
+            guard let self, let s = self.addSheet, s.sheetParent != nil else { return }
             self.window?.endSheet(s)
-            self.addSheet = nil
         }))
+        sheet.styleMask = [.titled]          // no close box, so ⌘W can't close it without ending the sheet
+        sheet.isReleasedWhenClosed = false
         addSheet = sheet
-        window.beginSheet(sheet)
+        // However the sheet ends, forget it, so the + button works again.
+        window.beginSheet(sheet) { [weak self] _ in self?.addSheet = nil }
     }
 
     @objc func openSettings() {
