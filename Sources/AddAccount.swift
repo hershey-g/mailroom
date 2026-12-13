@@ -20,14 +20,16 @@ enum MailHost {
         }
     }
 
-    private final class Box { var hosts: [String] = [] }
+    private final class Box { var hosts: [String] = []; var failed = false }
 
     private static func query(_ domain: String, _ timeout: TimeInterval) -> [String] {
         let box = Box()
         let ctx = Unmanaged.passUnretained(box).toOpaque()
         let reply: DNSServiceQueryRecordReply = { _, _, _, err, _, _, _, rdlen, rdata, _, ctx in
-            guard err == kDNSServiceErr_NoError, let rdata, let ctx, rdlen > 3 else { return }
+            guard let ctx else { return }
             let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
+            guard err == kDNSServiceErr_NoError else { box.failed = true; return }   // no such record or name
+            guard let rdata, rdlen > 3 else { return }
             let p = rdata.assumingMemoryBound(to: UInt8.self)
             let len = Int(rdlen)
             var i = 2                                  // skip the 16-bit preference
@@ -51,7 +53,7 @@ enum MailHost {
             let left = Int32(max(0, deadline.timeIntervalSinceNow) * 1000)
             let r = poll(&pfd, 1, min(left, 300))
             if r > 0 {
-                if DNSServiceProcessResult(ref) != kDNSServiceErr_NoError { break }
+                if DNSServiceProcessResult(ref) != kDNSServiceErr_NoError || (box.failed && box.hosts.isEmpty) { break }
             } else if r < 0 {
                 break
             } else if !box.hosts.isEmpty {
