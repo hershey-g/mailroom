@@ -4,7 +4,7 @@
 #   ./build.sh                 build into build/public
 #   ./build.sh --install       ...and install to ~/Applications
 #   ./build.sh --run           ...install and (re)launch
-#   ./build.sh --personal ...  same, as "Gmail" / "Google Calendar" with separate settings
+#   ./build.sh --personal ...  same, as Hershey's own copies (own app IDs and settings, never auto-updated)
 #   ./build.sh --release       universal, Developer ID signed, installer pkg in dist/, notarized
 #                              (notarizing needs: xcrun notarytool store-credentials notary ...)
 set -euo pipefail
@@ -31,9 +31,11 @@ if [ $FLAVOR = public ]; then
   CAL=("Dayroom"               Dayroom            com.hersheyg.dayroom       dayroom     dayroom)
 else
   SUITE=com.hersheyg.personalapps; UPDATES=false   # personal copies never pull the public installer
-  SEPARATE=true                                     # personal: Gmail and Google Calendar are separate apps
-  MAIL=("Gmail"                Gmail              com.hersheyg.gmail         hgmail      mail)
-  CAL=("Google Calendar"       GoogleCalendar     com.hersheyg.calendar      hgcalendar  calendar)
+  SEPARATE=true                                     # personal: mail and calendar are separate apps
+  # Named like the public apps, but the app IDs stay the old ones so sign-ins, settings and
+  # notification permissions carry over from when these were "Gmail" and "Google Calendar".
+  MAIL=("Mailroom"             Mailroom           com.hersheyg.gmail         hgmail      mailroom)
+  CAL=("Dayroom"               Dayroom            com.hersheyg.calendar      hgcalendar  dayroom)
 fi
 
 OUT="build/$FLAVOR"
@@ -121,12 +123,31 @@ bundle mail     "${MAIL[@]}" "${CAL[0]}"  "${CAL[2]}"  "${CAL[3]}" "$OUT"
 echo "Built $FLAVOR $VERSION ($BUILD) in $OUT"
 
 if [ $INSTALL = 1 ]; then
-  mkdir -p "$HOME/Applications"
+  # /Applications when it's writable (it is for admin users), so the apps show up in the Applications
+  # folder and Launchpad; ~/Applications otherwise.
+  APPDIR=/Applications; [ -w /Applications ] || APPDIR="$HOME/Applications"
+  mkdir -p "$APPDIR"
   INSTALL_LIST=("${MAIL[0]}:${MAIL[1]}")
+  # The personal copies used to be "Gmail" and "Google Calendar": quit and delete those. Deleted, not
+  # trashed: cleanup tools that watch the Trash (AppCleaner's SmartDelete) also trash the app's data
+  # (sign-ins, settings), and these copies share their app IDs, and so their data, with the new ones.
+  if [ $FLAVOR = personal ]; then
+    olds=("Gmail:Gmail" "Google Calendar:GoogleCalendar")
+    # Copies left in ~/Applications by earlier installs would show up twice once these live in /Applications.
+    [ "$APPDIR" != "$HOME/Applications" ] && olds+=("Mailroom:Mailroom" "Dayroom:Dayroom")
+    for old in "${olds[@]}"; do
+      oname="${old%%:*}"; oexe="${old#*:}"; opath="$HOME/Applications/$oname.app"
+      [ -d "$opath" ] || continue
+      osascript -e "tell application \"$opath\" to quit" 2>/dev/null || true
+      sleep 1; pkill -x "$oexe" 2>/dev/null || true
+      rm -rf "$opath"
+      echo "Removed old $oname.app"
+    done
+  fi
   # Personal flavor keeps its standalone calendar app installed; public Mailroom installs Dayroom on request.
   [ $FLAVOR = personal ] && INSTALL_LIST+=("${CAL[0]}:${CAL[1]}")
   for pair in "${INSTALL_LIST[@]}"; do
-    name="${pair%%:*}"; exe="${pair#*:}"; dest="$HOME/Applications/$name.app"
+    name="${pair%%:*}"; exe="${pair#*:}"; dest="$APPDIR/$name.app"
     [ $RUN = 1 ] && { pkill -x "$exe" 2>/dev/null || true; sleep 0.5; }
     rm -rf "$dest"
     ditto "$OUT/$name.app" "$dest"
