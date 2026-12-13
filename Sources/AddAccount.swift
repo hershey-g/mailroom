@@ -29,7 +29,7 @@ enum MailHost {
             guard let ctx else { return }
             let box = Unmanaged<Box>.fromOpaque(ctx).takeUnretainedValue()
             guard err == kDNSServiceErr_NoError else { box.failed = true; return }   // no such record or name
-            guard let rdata, rdlen > 3 else { return }
+            guard let rdata, rdlen > 3 else { box.failed = true; return }                  // "null MX": no mail here
             let p = rdata.assumingMemoryBound(to: UInt8.self)
             let len = Int(rdlen)
             var i = 2                                  // skip the 16-bit preference
@@ -40,10 +40,12 @@ enum MailHost {
                 labels.append(String(decoding: UnsafeBufferPointer(start: p + i, count: n), as: UTF8.self))
                 i += n
             }
-            if !labels.isEmpty { box.hosts.append(labels.joined(separator: ".").lowercased()) }
+            if labels.isEmpty { box.failed = true } else { box.hosts.append(labels.joined(separator: ".").lowercased()) }
         }
         var ref: DNSServiceRef?
-        guard DNSServiceQueryRecord(&ref, 0, 0, domain, UInt16(kDNSServiceType_MX), UInt16(kDNSServiceClass_IN),
+        // ReturnIntermediates: also report "no such record" at once, instead of waiting out the timeout.
+        let flags = DNSServiceFlags(kDNSServiceFlagsReturnIntermediates)
+        guard DNSServiceQueryRecord(&ref, flags, 0, domain, UInt16(kDNSServiceType_MX), UInt16(kDNSServiceClass_IN),
                                     reply, ctx) == kDNSServiceErr_NoError, let ref else { return [] }
         defer { DNSServiceRefDeallocate(ref) }
         let fd = DNSServiceRefSockFD(ref)
