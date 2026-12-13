@@ -123,11 +123,17 @@ bundle mail     "${MAIL[@]}" "${CAL[0]}"  "${CAL[2]}"  "${CAL[3]}" "$OUT"
 echo "Built $FLAVOR $VERSION ($BUILD) in $OUT"
 
 if [ $INSTALL = 1 ]; then
-  mkdir -p "$HOME/Applications"
+  # /Applications when it's writable (it is for admin users), so the apps show up in the Applications
+  # folder and Launchpad; ~/Applications otherwise.
+  APPDIR=/Applications; [ -w /Applications ] || APPDIR="$HOME/Applications"
+  mkdir -p "$APPDIR"
   INSTALL_LIST=("${MAIL[0]}:${MAIL[1]}")
   # The personal copies used to be "Gmail" and "Google Calendar": quit those and move them to the Trash.
   if [ $FLAVOR = personal ]; then
-    for old in "Gmail:Gmail" "Google Calendar:GoogleCalendar"; do
+    olds=("Gmail:Gmail" "Google Calendar:GoogleCalendar")
+    # Copies left in ~/Applications by earlier installs would show up twice once these live in /Applications.
+    [ "$APPDIR" != "$HOME/Applications" ] && olds+=("Mailroom:Mailroom" "Dayroom:Dayroom")
+    for old in "${olds[@]}"; do
       oname="${old%%:*}"; oexe="${old#*:}"; opath="$HOME/Applications/$oname.app"
       [ -d "$opath" ] || continue
       osascript -e "tell application \"$opath\" to quit" 2>/dev/null || true
@@ -139,7 +145,7 @@ if [ $INSTALL = 1 ]; then
   # Personal flavor keeps its standalone calendar app installed; public Mailroom installs Dayroom on request.
   [ $FLAVOR = personal ] && INSTALL_LIST+=("${CAL[0]}:${CAL[1]}")
   for pair in "${INSTALL_LIST[@]}"; do
-    name="${pair%%:*}"; exe="${pair#*:}"; dest="$HOME/Applications/$name.app"
+    name="${pair%%:*}"; exe="${pair#*:}"; dest="$APPDIR/$name.app"
     [ $RUN = 1 ] && { pkill -x "$exe" 2>/dev/null || true; sleep 0.5; }
     rm -rf "$dest"
     ditto "$OUT/$name.app" "$dest"
