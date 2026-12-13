@@ -67,7 +67,7 @@ struct AccountsSettings: View {
                 HStack {
                     Spacer()
                     Button("Add Account", action: add)
-                        .disabled(!newEmail.contains("@"))
+                        .disabled(!newEmail.contains("@") || guesser.checking)
                         .keyboardShortcut(.defaultAction)
                 }
             }
@@ -89,6 +89,7 @@ struct AccountsSettings: View {
     }
 
     private func add() {
+        guard !guesser.checking else { return }
         if store.add(email: newEmail, label: newLabel, provider: guesser.provider) != nil {
             newEmail = ""; newLabel = ""; guesser.reset()
         }
@@ -462,7 +463,7 @@ struct AddAccountView: View {
             Button("Continue", action: add)
                 .keyboardShortcut(.defaultAction)
                 .controlSize(.large)
-                .disabled(!email.contains("@"))
+                .disabled(!email.contains("@") || guesser.checking)
             Link("Built by Hersheyg", destination: authorPage)
                 .help("hersheyg.com")
                 .font(.footnote)
@@ -475,7 +476,7 @@ struct AddAccountView: View {
     }
 
     private func add() {
-        guard let a = AccountStore.shared.add(email: email, label: label, provider: guesser.provider) else { return }
+        guard !guesser.checking, let a = AccountStore.shared.add(email: email, label: label, provider: guesser.provider) else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { AppModel.shared.select(a.id) }
     }
 }

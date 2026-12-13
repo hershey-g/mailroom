@@ -89,6 +89,8 @@ enum MailHost {
 final class TypeGuesser: ObservableObject {
     @Published var provider: Provider = .google
     @Published private(set) var note: String?
+    /// A lookup is pending: adding now would use a type that may be about to change.
+    @Published private(set) var checking = false
     private var picked = false
     private var domain = ""
     private var task: Task<Void, Never>?
@@ -96,24 +98,27 @@ final class TypeGuesser: ObservableObject {
     func emailChanged(_ email: String) {
         guard !picked else { return }
         if let known = Provider.guess(for: email) {
-            task?.cancel(); domain = ""; provider = known; note = nil
+            stop(); provider = known
             return
         }
         let parts = email.split(separator: "@", omittingEmptySubsequences: false)
         let d = parts.count == 2 ? parts[1].lowercased().trimmingCharacters(in: .whitespaces) : ""
-        guard d.contains("."), (d.split(separator: ".").last?.count ?? 0) >= 2, !d.contains(" ") else {
-            task?.cancel(); domain = ""; note = nil
+        let ok = d.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "." || $0 == "-") }
+        guard ok, d.contains("."), (d.split(separator: ".").last?.count ?? 0) >= 2 else {
+            stop(); provider = .google   // a guess made for an earlier domain no longer applies
             return
         }
         guard d != domain else { return }
+        stop(); provider = .google
         domain = d
-        task?.cancel()
+        checking = true
         task = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(450))
             guard !Task.isCancelled else { return }
             self?.note = "Checking \(d)…"
             let hosts = await MailHost.mxHosts(d)
             guard !Task.isCancelled, let self, !self.picked, self.domain == d else { return }
+            self.checking = false
             if let p = MailHost.provider(forMX: hosts) {
                 self.provider = p
                 self.note = "\(d) mail runs on \(p.company), so this is set to \(p.short)."
@@ -123,9 +128,11 @@ final class TypeGuesser: ObservableObject {
         }
     }
 
-    func pick(_ p: Provider) { picked = true; task?.cancel(); provider = p; note = nil }
+    private func stop() { task?.cancel(); task = nil; domain = ""; note = nil; checking = false }
 
-    func reset() { picked = false; task?.cancel(); domain = ""; provider = .google; note = nil }
+    func pick(_ p: Provider) { picked = true; stop(); provider = p }
+
+    func reset() { picked = false; stop(); provider = .google }
 }
 
 /// The sheet behind the toolbar's + button and Add Account… in the menus.
@@ -168,7 +175,7 @@ struct AddAccountSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("Add Account", action: add)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(!email.contains("@"))
+                    .disabled(!email.contains("@") || guesser.checking)
             }
             .padding([.horizontal, .bottom], 20)
         }
@@ -185,7 +192,7 @@ struct AddAccountSheet: View {
     }
 
     private func add() {
-        guard email.contains("@"),
+        guard email.contains("@"), !guesser.checking,
               let a = AccountStore.shared.add(email: email, label: label, provider: guesser.provider) else { return }
         done()
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { AppModel.shared.select(a.id) }
