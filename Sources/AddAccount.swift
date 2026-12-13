@@ -169,6 +169,7 @@ struct AddAccountSheet: View {
             }
             .formStyle(.grouped)
             .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)   // a grouped Form has no height of its own; the sheet came out ~80 pt tall
             HStack {
                 Spacer()
                 Button("Cancel", role: .cancel, action: done)
