@@ -311,6 +311,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
 
     func showMain() {
         NSApp.activate()
+        // A Dock click can arrive while the app is still starting, before the window exists.
+        // Showing it then crashed Dayroom (Dec 22). The window shows itself once it's built.
+        guard let window else { return }
         window.makeKeyAndOrderFront(nil)
     }
 
