@@ -38,7 +38,8 @@ iCloud  <- Worker polls IMAP every minute -> APNs
 - The app pairs with a one-time code and then uses a per-device secret.
 - Errors are short JSON codes, `{"error":"code"}`. The app turns them into messages, so change both sides together.
 - Schema changes are new files in `push/migrations/`. Don't edit old ones (inferred, please confirm).
-- Account logic that both the apps and the server do (iCloud sign-in names, what counts as alert-worthy) is kept the same on each side.
+- iCloud sign-in name rules match on the Mac, iPhone and server. Change them together.
+- Alert filters differ on purpose. The Mac has per-account modes. iPhone alerts are on or off, with Primary, Focused or Inbox fixed by the server.
 - No tokens, passwords or message content in logs.
 
 ## Habits
