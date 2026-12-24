@@ -4,7 +4,7 @@ import AppKit
 @MainActor
 final class Updater {
     static let shared = Updater()
-    static let repo = "hershey-g/gmail-calendar-mac"
+    static let repo = "hershey-g/mailroom"
     static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
     }
@@ -69,7 +69,7 @@ final class Updater {
 
         let alert = NSAlert()
         alert.messageText = "Version \(latest) is available"
-        alert.informativeText = "You have \(Self.currentVersion). The installer updates both apps and reopens them."
+        alert.informativeText = "You have \(Self.currentVersion). The installer updates Mailroom (and Dayroom, if you use it) and reopens it."
         alert.addButton(withTitle: "Install Update")
         alert.addButton(withTitle: "Later")
         if silent {
@@ -86,7 +86,7 @@ final class Updater {
     private func install(_ url: URL, version: String) async {
         do {
             let (tmp, _) = try await URLSession.shared.download(from: url)
-            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("Mail-and-Calendar-for-Google-\(version).pkg")
+            let dest = FileManager.default.temporaryDirectory.appendingPathComponent("Mailroom-\(version).pkg")
             try? FileManager.default.removeItem(at: dest)
             try FileManager.default.moveItem(at: tmp, to: dest)
             guard Self.isTrustedInstaller(dest) else {

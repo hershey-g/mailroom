@@ -42,10 +42,73 @@ enum IconArt {
         a.draw(at: NSPoint(x: center.x - w / 2, y: baseline + font.descender))
     }
 
-    // MARK: Gmail: red envelope on white
+    /// Draws a one-line label centered on `center` (by cap height, like drawCentered), shrinking it (font and
+    /// tracking together) when it is wider than maxWidth, and keeping its ink between `low` and `high`:
+    /// weekday and month names in some scripts (Khmer, Burmese) stack far above or below Latin capitals.
+    private static func drawLabel(_ s: String, size: CGFloat, weight: NSFont.Weight, color: NSColor, kern: CGFloat,
+                                  center: NSPoint, maxWidth: CGFloat, low: CGFloat, high: CGFloat) {
+        func line(_ scale: CGFloat) -> (NSAttributedString, NSFont, CGFloat, CGRect) {
+            let font = NSFont.systemFont(ofSize: size * scale, weight: weight)
+            let a = NSAttributedString(string: s, attributes: [.font: font, .foregroundColor: color, .kern: kern * scale])
+            let ink = CTLineGetBoundsWithOptions(CTLineCreateWithAttributedString(a), .useGlyphPathBounds)
+            return (a, font, a.size().width - kern * scale, ink)   // ink is relative to the baseline
+        }
+        var (a, font, width, ink) = line(1)
+        var scale: CGFloat = 1
+        if width > maxWidth { scale = maxWidth / width; (a, font, width, ink) = line(scale) }
+        var baseline = center.y - font.capHeight / 2
+        if ink.height > high - low {
+            scale *= (high - low) / ink.height
+            (a, font, width, ink) = line(scale)
+            baseline = (low + high) / 2 - ink.midY
+        } else if baseline + ink.minY < low {
+            baseline = low - ink.minY
+        } else if baseline + ink.maxY > high {
+            baseline = high - ink.maxY
+        }
+        a.draw(at: NSPoint(x: center.x - width / 2, y: baseline + font.descender))
+    }
 
-    static func mail() -> NSImage {
-        image {
+    /// The icon's three labels for a date: abbreviated weekday and month in the user's language, uppercased,
+    /// without a trailing abbreviation dot ("SO." becomes "SO"), and the day of the month. The weekday is
+    /// kept narrower than the band (maxWidth 520) so the Dock's badge corner stays clear.
+    static func dateLabels(_ date: Date, locale: Locale = .autoupdatingCurrent) -> (weekday: String, day: String, month: String) {
+        let f = DateFormatter()
+        f.locale = locale
+        f.calendar = Calendar.current   // the same calendar as the day number
+        func label(_ format: String) -> String {
+            f.dateFormat = format   // stand-alone forms: the label isn't part of a longer date
+            var s = f.string(from: date).uppercased(with: locale)
+            while s.hasSuffix(".") { s.removeLast() }
+            return s
+        }
+        return (label("ccc"), String(Calendar.current.component(.day, from: date)), label("LLL"))
+    }
+
+    struct Palette { let main: NSColor; let deep: NSColor }
+    static let mailPalettes: [String: Palette] = [
+        "mail": Palette(main: red, deep: redDeep),
+        "mailroom": Palette(main: NSColor(srgbRed: 0x25 / 255, green: 0x63 / 255, blue: 0xEB / 255, alpha: 1),
+                            deep: NSColor(srgbRed: 0x1E / 255, green: 0x40 / 255, blue: 0xAF / 255, alpha: 1)),
+    ]
+    static let calendarPalettes: [String: Palette] = [
+        "calendar": Palette(main: blue, deep: blueDeep),
+        "dayroom": Palette(main: NSColor(srgbRed: 0xF9 / 255, green: 0x73 / 255, blue: 0x16 / 255, alpha: 1),
+                           deep: NSColor(srgbRed: 0xC2 / 255, green: 0x41 / 255, blue: 0x0C / 255, alpha: 1)),
+    ]
+    /// Which look this build uses (Info.plist HGIcon).
+    static var current: String { Bundle.main.object(forInfoDictionaryKey: "HGIcon") as? String ?? "calendar" }
+    /// This app's Dock-icon colors, for UI that should match the icon (the window's tinted title bar).
+    static func palette(calendar: Bool, style: String = current) -> Palette {
+        calendar ? calendarPalettes[style] ?? calendarPalettes["calendar"]! : mailPalettes[style] ?? mailPalettes["mail"]!
+    }
+
+    // MARK: Mail: envelope on white
+
+    static func mail(_ style: String = "mail") -> NSImage {
+        let p = mailPalettes[style] ?? mailPalettes["mail"]!
+        let red = p.main, redDeep = p.deep
+        return image {
             drawTile()
             let body = NSRect(x: 222, y: 296, width: 580, height: 432)
             let bodyPath = NSBezierPath(roundedRect: body, xRadius: 58, yRadius: 58)
@@ -82,10 +145,12 @@ enum IconArt {
         }
     }
 
-    // MARK: Calendar: blue-header page. With a date, shows that day (used live in the Dock).
+    // MARK: Calendar: colored-header page. With a date, shows that day (used live in the Dock).
 
-    static func calendar(date: Date?) -> NSImage {
-        image {
+    static func calendar(date: Date?, style: String = current, blank: Bool = false, locale: Locale = .autoupdatingCurrent) -> NSImage {
+        let p = calendarPalettes[style] ?? calendarPalettes["calendar"]!
+        let blue = p.main, blueDeep = p.deep
+        return image {
             drawTile()
             let headerBottom = tile.maxY - 214
             NSGraphicsContext.saveGraphicsState()
@@ -103,14 +168,17 @@ enum IconArt {
 
             let bodyCenter = NSPoint(x: 512, y: (tile.minY + headerBottom) / 2)
             if let date {
-                let f = DateFormatter()
-                f.dateFormat = "MMM"
-                drawCentered(f.string(from: date).uppercased(), font: .systemFont(ofSize: 104, weight: .bold),
-                             color: .white, center: NSPoint(x: 512, y: headerBottom + 92), kern: 10)
-                let day = String(Calendar.current.component(.day, from: date))
-                drawCentered(day, font: .systemFont(ofSize: 400, weight: .medium), color: ink,
-                             center: NSPoint(x: 512, y: bodyCenter.y - 6), kern: -8)
-            } else {
+                // Weekday in the band, the day large, the month small under it. Same layout, sizes and
+                // colors as Tools/DateTile/DateTile.m (the Dock tile while the app is closed): change both.
+                let t = dateLabels(date, locale: locale)
+                drawLabel(t.weekday, size: 112, weight: .bold, color: .white, kern: 5,
+                          center: NSPoint(x: 512, y: headerBottom + 80), maxWidth: 520,
+                          low: headerBottom + 18, high: tile.maxY - 56)
+                drawCentered(t.day, font: .systemFont(ofSize: 360, weight: .medium), color: ink,
+                             center: NSPoint(x: 512, y: 458), kern: -10)
+                drawLabel(t.month, size: 80, weight: .semibold, color: blueDeep, kern: 6,
+                          center: NSPoint(x: 512, y: 224), maxWidth: 560, low: tile.minY + 36, high: 306)
+            } else if !blank {
                 // Generic month grid with one day picked out.
                 let size: CGFloat = 96, gap: CGFloat = 138
                 for row in 0..<3 {
