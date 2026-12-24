@@ -284,6 +284,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         toolbar.displayMode = .iconOnly
         window.toolbar = toolbar
         window.toolbarStyle = .unified
+        // Mailroom's and Dayroom's top bars wear their Dock-icon colors, so the two are told apart at a glance.
+        WindowTint.install(on: window, palette: IconArt.palette(calendar: role == .calendar), appName: role.name)
 
         let frameName = "Main.\(role.rawValue)"
         if !window.setFrameUsingName(frameName) {

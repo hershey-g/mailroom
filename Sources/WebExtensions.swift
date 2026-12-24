@@ -919,8 +919,8 @@ final class WebExtensionsEngine: NSObject, WKWebExtensionControllerDelegate {
         let buttons = (items[id]?.allObjects ?? []).compactMap { $0.view }.filter { $0.window?.isVisible == true }
         if let v = buttons.first(where: { $0.window === NSApp.keyWindow }) ?? buttons.first { return (v, v.bounds) }
         if let content = (NSApp.keyWindow ?? NSApp.mainWindow)?.contentView {
-            let b = content.bounds
-            return (content, NSRect(x: b.maxX - 60, y: content.isFlipped ? 0 : b.maxY - 1, width: 1, height: 1))
+            let b = content.bounds, top = content.safeAreaInsets.top   // below the toolbar, if content runs under it
+            return (content, NSRect(x: b.maxX - 60, y: content.isFlipped ? top : b.maxY - top - 1, width: 1, height: 1))
         }
         return (nil, .zero)
     }
