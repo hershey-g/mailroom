@@ -32,11 +32,13 @@ private let reminderWindow: TimeInterval = 26 * 3600
 final class MeetingReminders {
     static let plainCategory = "meeting"
     static let joinAction = "join"
+    static let openAction = "open"
     /// One notification category per meeting service, so the button says what it joins.
     static func category(for join: URL?) -> String {
         guard let join else { return plainCategory }
         if Links.isZoom(join) { return "meeting.zoom" }
         if Links.isTeams(join) { return "meeting.teams" }
+        if Links.isOtherMeeting(join) { return "meeting.other" }
         return "meeting.meet"
     }
 
@@ -57,13 +59,18 @@ final class MeetingReminders {
     }()
 
     func start() {
-        func join(_ title: String) -> UNNotificationAction {
-            UNNotificationAction(identifier: Self.joinAction, title: title, options: [.foreground])
+        // Clicking a meeting alert joins the call; the buttons are Join and Open in Calendar.
+        let open = UNNotificationAction(identifier: Self.openAction, title: "Open in Calendar", options: [.foreground])
+        func meeting(_ id: String, _ title: String) -> UNNotificationCategory {
+            UNNotificationCategory(identifier: id,
+                                   actions: [UNNotificationAction(identifier: Self.joinAction, title: title, options: [.foreground]), open],
+                                   intentIdentifiers: [])
         }
         UNUserNotificationCenter.current().setNotificationCategories([
-            UNNotificationCategory(identifier: "meeting.zoom", actions: [join("Join Zoom")], intentIdentifiers: []),
-            UNNotificationCategory(identifier: "meeting.teams", actions: [join("Join Teams")], intentIdentifiers: []),
-            UNNotificationCategory(identifier: "meeting.meet", actions: [join("Join Meet")], intentIdentifiers: []),
+            meeting("meeting.zoom", "Join Zoom"),
+            meeting("meeting.teams", "Join Teams"),
+            meeting("meeting.meet", "Join Meet"),
+            meeting("meeting.other", "Join"),
             UNNotificationCategory(identifier: Self.plainCategory, actions: [], intentIdentifiers: []),
             VerificationCodes.notificationCategory,
         ])
@@ -267,7 +274,9 @@ final class MeetingReminders {
                 let mins = Int(lead.seconds / 60)
                 c.subtitle = lead.kind == "now" ? "Starting now" : "In \(mins) minute\(mins == 1 ? "" : "s"), at \(at)"
                 if let j = e.join {
-                    c.body = Links.isZoom(j) ? "Zoom meeting" : Links.isTeams(j) ? "Teams meeting" : "Google Meet"
+                    let service = Links.isZoom(j) ? "Zoom" : Links.isTeams(j) ? "Teams" : Links.isMeet(j) ? "Google Meet"
+                        : (j.host ?? "Video call")
+                    c.body = "\(service) · Click to join"
                 } else if let loc = e.location, !loc.isEmpty { c.body = loc }
                 c.sound = .default
                 c.categoryIdentifier = Self.category(for: e.join)

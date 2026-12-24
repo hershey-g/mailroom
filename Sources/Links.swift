@@ -167,7 +167,13 @@ enum Links {
     static func isTeams(_ url: URL) -> Bool {
         host(url, is: "teams.microsoft.com") || host(url, is: "teams.live.com") || host(url, is: "teams.cloud.microsoft")
     }
-    static func isMeeting(_ url: URL) -> Bool { isZoom(url) || isTeams(url) }
+    static func isMeet(_ url: URL) -> Bool { host(url, is: "meet.google.com") }
+    /// Other video services whose links join a call when opened (Webex, GoTo, Whereby, Chime, Jitsi, Around).
+    static func isOtherMeeting(_ url: URL) -> Bool {
+        ["webex.com", "gotomeeting.com", "meet.goto.com", "whereby.com", "chime.aws", "meet.jit.si", "around.co"]
+            .contains { host(url, is: $0) }
+    }
+    static func isMeeting(_ url: URL) -> Bool { isZoom(url) || isTeams(url) || isMeet(url) || isOtherMeeting(url) }
 
     static func firstZoomLink(in text: String?) -> URL? { firstLink(in: text, where: isZoom) }
     static func firstMeetingLink(in text: String?) -> URL? { firstLink(in: text, where: isMeeting) }

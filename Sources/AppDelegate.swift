@@ -507,9 +507,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         DispatchQueue.main.async {
             MainActor.assumeIsolated {
                 let model = AppModel.shared
-                // Meeting alerts: "Join Zoom" (or tapping the starting-now alert) goes straight into Zoom.
+                // Meeting alerts: clicking the alert or Join goes straight into the call; Open in Calendar shows the event.
                 if kind != nil {
-                    if let join, action == MeetingReminders.joinAction || kind == "now" {
+                    if let join, action != MeetingReminders.openAction, action != UNNotificationDismissActionIdentifier {
                         Links.openExternally(join)
                     } else if let link, model.pane(account, .calendar) != nil {
                         model.route(link, account: account, service: .calendar)   // opens the event

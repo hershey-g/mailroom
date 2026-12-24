@@ -338,6 +338,8 @@ enum Outlook {
         if let t = direct.first(where: isTeams) { return t }
         if let z = Links.firstZoomLink(in: preview) ?? links(in: preview).first(where: Links.isZoom) { return z }
         return links(in: location).first(where: isTeams) ?? links(in: preview).first(where: isTeams)
+            ?? direct.first                                                     // any other online-meeting link
+            ?? links(in: location).first(where: Links.isMeeting) ?? links(in: preview).first(where: Links.isMeeting)
     }
 
     private static func isTeams(_ url: URL) -> Bool {
