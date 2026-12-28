@@ -45,6 +45,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
     private let accountSwitch = NSSegmentedControl(labels: [], trackingMode: .selectOne, target: nil, action: nil)
     private let serviceSwitch = NSSegmentedControl(labels: ["Mail", "Calendar"], trackingMode: .selectOne, target: nil, action: nil)
     private let accountsMenu = NSMenu(title: "Accounts")
+    private var tint: WindowTint.Wash?
     private var watchers: [String: MailWatcher] = [:]
     private var reminders: MeetingReminders?
     private var pendingURLs: [URL] = []
@@ -213,7 +214,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
             accountSwitch.setLabel(n > 0 ? "\(a.label)  \(n)" : a.label, forSegment: i)
             accountSwitch.setToolTip(a.email.lowercased(), forSegment: i)
         }
-        if let id = model.accountID, let i = list.firstIndex(where: { $0.id == id }) { accountSwitch.selectedSegment = i }
+        if let id = model.accountID, let i = list.firstIndex(where: { $0.id == id }) {
+            accountSwitch.selectedSegment = i
+            // The selected account in the switch wears its color, matching the bar.
+            accountSwitch.selectedSegmentBezelColor = AccountColor.of(list[i]).main
+        }
         accountSwitch.isHidden = list.count < 2
         accountSwitch.sizeToFit()
 
@@ -285,7 +290,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         window.toolbar = toolbar
         window.toolbarStyle = .unified
         // Mailroom's and Dayroom's top bars wear their Dock-icon colors, so the two are told apart at a glance.
-        WindowTint.install(on: window, palette: IconArt.palette(calendar: role == .calendar), appName: role.name)
+        // With two or more accounts, the bar takes the showing account's color instead (showCurrent).
+        tint = WindowTint.install(on: window, palette: IconArt.palette(calendar: role == .calendar), appName: role.name)
 
         let frameName = "Main.\(role.rawValue)"
         if !window.setFrameUsingName(frameName) {
@@ -324,6 +330,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         guard let pane = model.currentPane else {
             container.show(onboarding)
             window.subtitle = ""
+            tint?.accent = nil
             updateSwitch()
             return
         }
@@ -331,6 +338,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         WebExtensionsHost.shared.webViewActivated(pane.webView, in: window)
         window.title = model.services.count > 1 ? "\(role.name) · \(model.service.title)" : role.name
         window.subtitle = pane.account.email.lowercased()
+        tint?.accent = model.accounts.count > 1 ? AccountColor.of(pane.account).palette : nil
         updateSwitch()
     }
 

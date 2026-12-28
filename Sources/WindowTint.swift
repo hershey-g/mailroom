@@ -2,6 +2,8 @@ import AppKit
 
 /// Tells Mailroom and Dayroom apart at a glance. The main window's top bar (title bar and toolbar) wears
 /// a soft wash of the app's own Dock-icon color, and the app name in the title takes that color too.
+/// With two or more accounts the wash takes the showing account's color instead (Wash.accent), so the
+/// personal and work accounts look different; the app name keeps the app's color.
 /// Only the main window gets it: Settings and sheets keep the plain system look.
 ///
 /// The wash: the window gets .fullSizeContentView, so its content view runs up under the title bar, and a
@@ -14,8 +16,10 @@ import AppKit
 /// Both follow light/dark mode and dim when the window isn't the active one, like the system title bar.
 @MainActor
 enum WindowTint {
-    static func install(on window: NSWindow, palette: IconArt.Palette, appName: String) {
-        guard let host = window.contentView else { return }
+    /// Returns the wash, so the caller can recolor it per account (Wash.accent).
+    @discardableResult
+    static func install(on window: NSWindow, palette: IconArt.Palette, appName: String) -> Wash? {
+        guard let host = window.contentView else { return nil }
         window.styleMask.insert(.fullSizeContentView)
 
         let wash = Wash(palette: palette)
@@ -44,6 +48,7 @@ enum WindowTint {
                 MainActor.assumeIsolated { wash?.needsDisplay = true; wash?.title?.refresh() }
             }
         }
+        return wash
     }
 
     /// The title bar looks active while its window is key, or main in the active app (an open sheet takes
@@ -63,9 +68,13 @@ enum WindowTint {
 
     /// The color wash behind the title bar.
     @MainActor
-    private final class Wash: NSView {
+    final class Wash: NSView {
         let palette: IconArt.Palette
-        var title: TitleColor?   // owned here, so it lives exactly as long as the window's content
+        /// The showing account's color; nil keeps the app's own.
+        var accent: IconArt.Palette? {
+            didSet { if accent?.main != oldValue?.main { needsDisplay = true } }
+        }
+        fileprivate var title: TitleColor?   // owned here, so it lives exactly as long as the window's content
         private let hairline = CALayer()
 
         init(palette: IconArt.Palette) {
@@ -95,9 +104,12 @@ enum WindowTint {
         override func updateLayer() {
             let dark = WindowTint.isDark(effectiveAppearance)
             // 12% light / 15% dark (a dark bar needs more to show), halved when inactive.
-            let alpha: CGFloat = (dark ? 0.15 : 0.12) * (WindowTint.isActive(window) ? 1 : 0.5)
+            // An account color goes a little stronger, so two accounts are clearly told apart.
+            let base: CGFloat = accent == nil ? (dark ? 0.15 : 0.12) : (dark ? 0.20 : 0.16)
+            let alpha = base * (WindowTint.isActive(window) ? 1 : 0.5)
+            let color = (accent ?? palette).main
             effectiveAppearance.performAsCurrentDrawingAppearance {
-                layer?.backgroundColor = palette.main.withAlphaComponent(alpha).cgColor
+                layer?.backgroundColor = color.withAlphaComponent(alpha).cgColor
                 hairline.backgroundColor = NSColor.separatorColor.cgColor
             }
         }
@@ -110,7 +122,7 @@ enum WindowTint {
     /// full screen. If a future macOS draws the title some other way, no label matches and the title
     /// simply stays uncolored; the wash still works.
     @MainActor
-    private final class TitleColor: NSObject {
+    fileprivate final class TitleColor: NSObject {
         private weak var window: NSWindow?
         private let palette: IconArt.Palette
         private let appName: String
