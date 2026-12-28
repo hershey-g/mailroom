@@ -338,7 +338,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSTo
         WebExtensionsHost.shared.webViewActivated(pane.webView, in: window)
         window.title = model.services.count > 1 ? "\(role.name) · \(model.service.title)" : role.name
         window.subtitle = pane.account.email.lowercased()
-        tint?.accent = model.accounts.count > 1 ? AccountColor.of(pane.account).palette : nil
+        // The pane keeps the account as it was when made; a color picked since is in the store.
+        let shown = model.store.find(pane.account.id) ?? pane.account
+        tint?.accent = model.accounts.count > 1 ? AccountColor.of(shown).palette : nil
         updateSwitch()
     }
 

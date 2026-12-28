@@ -27,7 +27,7 @@ enum AccountColor {
         Choice(id: "orange", name: "Orange", main: rgb(0xEA580C), deep: rgb(0x9A3412)),
         Choice(id: "pink", name: "Pink", main: rgb(0xDB2777), deep: rgb(0x9D174D)),
         Choice(id: "teal", name: "Teal", main: rgb(0x0D9488), deep: rgb(0x115E59)),
-        Choice(id: "yellow", name: "Yellow", main: rgb(0xCA8A04), deep: rgb(0x854D0E)),
+        Choice(id: "yellow", name: "Yellow", main: rgb(0xA16207), deep: rgb(0x713F12)),
         Choice(id: "gray", name: "Gray", main: rgb(0x64748B), deep: rgb(0x334155)),
     ]
 
@@ -42,14 +42,12 @@ enum AccountColor {
         return (all.first { !used.contains($0.id) } ?? all[accounts.count % all.count]).id
     }
 
-    /// Gives a color to every account that has none, in list order, without changing any that has one.
+    /// Gives a color to every account that has none, in list order, without changing any that has one
+    /// (a key from a newer build is kept as it is; `of` shows it as the first color).
     static func fillMissing(_ accounts: [Account]) -> [Account] {
-        var out: [Account] = []
-        for var a in accounts {
-            if choice(a.color) == nil {
-                a.color = next(after: out + accounts.filter { choice($0.color) != nil && $0.id != a.id })
-            }
-            out.append(a)
+        var out = accounts
+        for i in out.indices where out[i].color == nil {
+            out[i].color = next(after: out.filter { $0.color != nil })
         }
         return out
     }

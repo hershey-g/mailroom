@@ -159,11 +159,11 @@ struct AccountRow: View {
                 Button {
                     var a = account; a.color = c.id; AccountStore.shared.update(a)
                 } label: {
-                    Label { Text(c.name) } icon: { Image(nsImage: AccountColor.swatch(c, checked: c.id == current.id)) }
+                    Label { Text(c.name) } icon: { Image(nsImage: AccountColor.swatch(c, checked: c.id == current.id)).renderingMode(.original) }
                 }
             }
         } label: {
-            Image(nsImage: AccountColor.swatch(current, size: 14))
+            Image(nsImage: AccountColor.swatch(current, size: 14)).renderingMode(.original)
         }
         .menuStyle(.borderlessButton)
         .menuIndicator(.hidden)
