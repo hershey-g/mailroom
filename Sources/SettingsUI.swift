@@ -118,6 +118,7 @@ struct AccountRow: View {
 
     private var row: some View {
         HStack(spacing: 12) {
+            colorMenu
             VStack(alignment: .leading, spacing: 2) {
                 TextField("Label", text: $label)
                     .labelsHidden()
@@ -148,6 +149,27 @@ struct AccountRow: View {
             .buttonStyle(.borderless)
             .help("Remove account")
         }
+    }
+
+    /// The account's color, shown as a dot beside its name; click to pick another.
+    private var colorMenu: some View {
+        let current = AccountColor.of(account)
+        return Menu {
+            ForEach(AccountColor.all) { c in
+                Button {
+                    var a = account; a.color = c.id; AccountStore.shared.update(a)
+                } label: {
+                    Label { Text(c.name) } icon: { Image(nsImage: AccountColor.swatch(c, checked: c.id == current.id)).renderingMode(.original) }
+                }
+            }
+        } label: {
+            Image(nsImage: AccountColor.swatch(current, size: 14)).renderingMode(.original)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Color for this account's top bar")
+        .accessibilityLabel("Color: \(current.name)")
     }
 
     private func saveLabel() {

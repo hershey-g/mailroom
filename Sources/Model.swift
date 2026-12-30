@@ -112,6 +112,9 @@ struct Account: Codable, Identifiable, Hashable {
     /// iCloud only, optional: the Apple mail server sign-in name when the iCloud address is on the person's own
     /// domain (their Apple Account address). Not a secret; nil means try the address itself.
     var icloudUser: String?
+    /// The account's own color (an AccountColor key) for the main window's top bar, so accounts are told apart
+    /// at a glance. Given when the account is added; nil only on lists saved before colors existed.
+    var color: String?
 
     init(id: String = UUID().uuidString, label: String, email: String, provider: Provider,
          storeID: UUID = UUID(), alerts: AlertMode? = nil) {
@@ -130,6 +133,7 @@ struct Account: Codable, Identifiable, Hashable {
         provider = try c.decodeIfPresent(Provider.self, forKey: .provider) ?? .google
         alerts = (try? c.decodeIfPresent(AlertMode.self, forKey: .alerts)) ?? .primary
         icloudUser = try? c.decodeIfPresent(String.self, forKey: .icloudUser)
+        color = try? c.decodeIfPresent(String.self, forKey: .color)
     }
 
     func url(for service: Service) -> URL {
@@ -215,7 +219,11 @@ final class AccountStore: ObservableObject {
             return
         }
         unreadable = list.unreadable
-        if list.accounts != accounts { accounts = list.accounts }
+        let colored = AccountColor.fillMissing(list.accounts)
+        if colored != accounts { accounts = colored }
+        // A list saved before colors existed gets them once. Both apps work them out the same way, so
+        // whichever saves first, the other finds the same colors.
+        if colored != list.accounts { save() }
     }
 
     /// The saved list, one entry at a time: an entry this build can't decode (a provider added later) is skipped
@@ -270,7 +278,8 @@ final class AccountStore: ObservableObject {
         guard email.contains("@") else { return nil }
         if let existing = accounts.first(where: { $0.email.caseInsensitiveCompare(email) == .orderedSame }) { return existing }
         let label = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
-        let a = Account(label: label.isEmpty ? Account.defaultLabel(for: email) : label, email: email, provider: provider)
+        var a = Account(label: label.isEmpty ? Account.defaultLabel(for: email) : label, email: email, provider: provider)
+        a.color = AccountColor.next(after: accounts)
         accounts.append(a)
         save()
         return a
