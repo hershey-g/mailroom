@@ -1,18 +1,19 @@
 name = "mailroom-push"
+account_id = "a1cd4814422f946af90342374d43e808"
 main = "src/index.ts"
 compatibility_date = "2026-11-01"
 compatibility_flags = ["nodejs_compat"]
 
 # Deploy to your own subdomain (see ios/SETUP.md step 5). Uncomment after the zone is on Cloudflare.
-# routes = [{ pattern = "push.hersheyg.app", custom_domain = true }]
+routes = [{ pattern = "push.hersheyg.app", custom_domain = true }]
 
 [vars]
 # The public URL of this Worker, no trailing slash. Used for the OAuth redirect and the Pub/Sub audience.
 PUBLIC_URL = "https://push.hersheyg.app"
 # projects/<project-id>/topics/<topic>
-GOOGLE_PUBSUB_TOPIC = "projects/REPLACE_ME/topics/mailroom-gmail"
+GOOGLE_PUBSUB_TOPIC = "projects/hg-mailroom-push/topics/mailroom-gmail"
 # The service account the Pub/Sub push subscription signs its OIDC tokens with.
-PUBSUB_SERVICE_ACCOUNT = "mailroom-push@REPLACE_ME.iam.gserviceaccount.com"
+PUBSUB_SERVICE_ACCOUNT = "mailroom-push@hg-mailroom-push.iam.gserviceaccount.com"
 # Default APNs host for devices that don't say. TestFlight and App Store builds use "production".
 APNS_ENV = "production"
 APNS_TOPIC = "com.hersheyg.mailroom.ios"
@@ -24,7 +25,7 @@ APNS_TEAM_ID = "3L9KVW55SQ"
 [[d1_databases]]
 binding = "DB"
 database_name = "mailroom-push"
-database_id = "REPLACE_WITH_ID_FROM_wrangler_d1_create"
+database_id = "4838745f-253e-4050-ae89-14bbffb5798a"
 migrations_dir = "migrations"
 
 [triggers]
