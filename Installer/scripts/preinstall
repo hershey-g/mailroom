@@ -1,6 +1,6 @@
 #!/bin/bash
 # Close running copies so the update can replace them; remember which to reopen.
-for pair in "MailForGmail:Mail for Gmail" "CalForGoogle:Calendar for Google"; do
+for pair in "Mailroom:Mailroom" "Dayroom:Dayroom"; do
   exe="${pair%%:*}"; app="${pair#*:}"
   if /usr/bin/pgrep -x "$exe" >/dev/null 2>&1; then
     /usr/bin/touch "/private/var/run/hgapps-reopen-$exe"

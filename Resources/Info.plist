@@ -16,12 +16,14 @@
     <key>HGSiblingBundleID</key><string>__SIBID__</string>
     <key>HGSiblingScheme</key><string>__SIBSCHEME__</string>
     <key>HGSharedSuite</key><string>__SUITE__</string>
+    <key>HGIcon</key><string>__ICON__</string>
+    <key>HGSeparateCalendarDefault</key><__SEPARATE__/>
     <key>HGUpdates</key><__UPDATES__/>
     <key>LSMinimumSystemVersion</key><string>14.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSPrincipalClass</key><string>NSApplication</string>
-    <key>NSHumanReadableCopyright</key><string>Built by Hersheyg. Not affiliated with Google.</string>
+    <key>NSHumanReadableCopyright</key><string>Built by Hersheyg. Not affiliated with Google or Microsoft.</string>
     <key>NSCameraUsageDescription</key>
     <string>Google Meet and Chat calls inside Gmail and Calendar use your camera.</string>
     <key>NSMicrophoneUsageDescription</key>
