@@ -59,18 +59,18 @@ final class MeetingReminders {
     }()
 
     func start() {
-        // Clicking a meeting alert joins the call; the buttons are Join and Open in Calendar.
-        let open = UNNotificationAction(identifier: Self.openAction, title: "Open in Calendar", options: [.foreground])
+        // Clicking a meeting alert joins the call, and so does its one button. One button only: with two,
+        // macOS folds them into an "Options" menu instead of showing the button on the alert.
         func meeting(_ id: String, _ title: String) -> UNNotificationCategory {
             UNNotificationCategory(identifier: id,
-                                   actions: [UNNotificationAction(identifier: Self.joinAction, title: title, options: [.foreground]), open],
+                                   actions: [UNNotificationAction(identifier: Self.joinAction, title: title, options: [.foreground])],
                                    intentIdentifiers: [])
         }
         UNUserNotificationCenter.current().setNotificationCategories([
             meeting("meeting.zoom", "Join Zoom"),
             meeting("meeting.teams", "Join Teams"),
-            meeting("meeting.meet", "Join Meet"),
-            meeting("meeting.other", "Join"),
+            meeting("meeting.meet", "Join Google Meet"),
+            meeting("meeting.other", "Join meeting"),
             UNNotificationCategory(identifier: Self.plainCategory, actions: [], intentIdentifiers: []),
             VerificationCodes.notificationCategory,
         ])
@@ -274,9 +274,8 @@ final class MeetingReminders {
                 let mins = Int(lead.seconds / 60)
                 c.subtitle = lead.kind == "now" ? "Starting now" : "In \(mins) minute\(mins == 1 ? "" : "s"), at \(at)"
                 if let j = e.join {
-                    let service = Links.isZoom(j) ? "Zoom" : Links.isTeams(j) ? "Teams" : Links.isMeet(j) ? "Google Meet"
-                        : (j.host ?? "Video call")
-                    c.body = "\(service) · Click to join"
+                    c.body = Links.isZoom(j) ? "Zoom meeting" : Links.isTeams(j) ? "Teams meeting"
+                        : Links.isMeet(j) ? "Google Meet" : "Video call"
                 } else if let loc = e.location, !loc.isEmpty { c.body = loc }
                 c.sound = .default
                 c.categoryIdentifier = Self.category(for: e.join)
